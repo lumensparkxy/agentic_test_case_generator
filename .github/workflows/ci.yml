@@ -62,9 +62,15 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Install Playwright Chromium
+      - name: Install Chromium system dependencies
+        timeout-minutes: 5
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install-deps chromium
+
+      - name: Install matching Chromium headless shell and FFmpeg
+        timeout-minutes: 5
+        working-directory: frontend
+        run: npx playwright install --only-shell chromium
 
       - name: Verify frontend and all offline CI profiles
         run: python scripts/verify.py ci frontend
