@@ -98,6 +98,52 @@ class RunnerTests(unittest.TestCase):
                 report = next(Path(directory).glob("verification-results/*/summary.json"))
                 self.assertEqual(json.loads(report.read_text())["exit_code"], expected)
 
+    def test_image_cli_runs_only_the_new_image_without_host_inputs_and_propagates_failure(self):
+        image_id = "sha256:" + "a" * 64
+        commands = []
+
+        def docker(args, cwd, env):
+            self.assertEqual(cwd, self.root)
+            self.assertEqual(env["DOCKER_CONTEXT"], "test-context")
+            self.assertNotIn("GEMINI_API_KEY", env)
+            commands.append(args)
+            if args[:2] == ["docker", "build"]:
+                Path(args[args.index("--iidfile") + 1]).write_text(image_id + "\n")
+                return 0
+            return 7
+
+        with (
+            patch.object(verify, "ROOT", self.root),
+            patch.dict(os.environ, {"DOCKER_CONTEXT": "test-context", "GEMINI_API_KEY": "private-marker"}),
+            patch.object(sys, "argv", ["verify.py", "image"]),
+            patch.object(verify.signal, "signal"),
+            patch("verification.run.execute", side_effect=docker),
+            redirect_stdout(StringIO()),
+            redirect_stderr(StringIO()),
+        ):
+            self.assertEqual(verify.main(), 7)
+        build, run = commands
+        platform = ["--platform", "linux/amd64"]
+        self.assertEqual(build, ["docker", "build", *platform, "--load", "--file", "backend/Dockerfile", "--iidfile", build[-2], "."])
+        self.assertFalse(Path(build[-2]).exists())
+        flags = ["--rm", "--pull=never", *platform, "--network", "none", "--shm-size=1g"]
+        self.assertEqual(run, ["docker", "run", *flags, image_id, "python", "backend/tests/packaged_runtime.py"])
+        report = json.loads(next(self.root.glob("verification-results/*/summary.json")).read_text())
+        self.assertEqual(report["profile"], "image")
+        self.assertEqual([step["status"] for step in report["steps"]], ["passed", "failed"])
+        self.assertEqual(report["steps"][0]["image_id"], image_id)
+        self.assertNotIn("private-marker", str(report))
+        self.assertNotIn("packaged runtime", str(report["excluded"]))
+        self.assertIn("target-binding", str(report["excluded"]))
+
+    def test_image_rejects_an_invalid_build_id_before_running(self):
+        run = verify.Run(self.root, "image", self.root)
+        (run.home / "image.id").write_text("latest")
+        with patch.object(run, "command") as command, redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "valid image ID"):
+                verify.image(run)
+        command.assert_called_once()
+
     def test_a_gated_skip_requires_the_same_case_to_run_in_another_build(self):
         from verification.run import Run
 

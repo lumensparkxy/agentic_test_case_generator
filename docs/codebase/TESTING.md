@@ -25,7 +25,7 @@ implementation details. Record results once in the PR.
 | API contracts | Backend contract tests, OpenAPI export, generated-type freshness, and affected frontend build/browser checks. |
 | Generation or orchestration | Affected backend tests and the corresponding strict offline requirements, generation, or orchestrator benchmark. Add browser checks when workflow behavior changes. |
 | Shared infrastructure or dependencies | Broader affected backend/frontend/runtime suites, relevant offline benchmarks, and contract checks. A shared cross-stack change requires both backend and frontend gates. |
-| Execution runtime | Affected compiler/execution tests and runtime Playwright discovery; execute the affected synthetic scenario when behavior changes. Listing tests alone does not establish execution correctness. |
+| Execution runtime and backend image | Run affected compiler and execution tests, runtime Playwright discovery and the [packaged browser check](#packaged-browser-execution). Exercise any additional synthetic scenario affected by the change. |
 
 Reuse working dependencies and servers. Install only when absent, stale, or
 changed by the task. A new backend environment needs both `backend/requirements.txt`
@@ -68,7 +68,8 @@ the change.
   mocked sign-in. The workspace build enables project workspaces. The
   continuation build also enables approval continuation. For a fixed port,
   add `--base-url http://127.0.0.1:5180`. An occupied port fails safely.
-- `ci backend` and `ci frontend` run the same checks as the protected jobs.
+- `ci backend` and `ci frontend` run the host checks used by the protected jobs.
+  The backend job also runs [`image`](#packaged-browser-execution) separately.
   Setup and artifact transfer remain in Actions. The frontend job checks
   P1 discovery before browser execution and runs the two feature builds
   separately. CI uses one browser worker and the configured Playwright retry.
@@ -87,6 +88,34 @@ interruption returns a nonzero exit code. The console points to
 versions, timings and test IDs grouped by outcome. Flaky cases passed on retry.
 Each browser profile has a Vite log, HTML report and failure diagnostics.
 Keep those ignored files local and inspect them before sharing.
+
+### Packaged browser execution
+
+From the repository root with Docker running, use a Linux amd64 builder and
+runtime. On an ARM host this requires amd64 emulation, including support for
+running Edge. Use a native amd64 runner if the browser cannot start under
+emulation.
+
+```bash
+.venv/bin/python scripts/verify.py image
+```
+
+The required backend job runs the same command. The build needs network
+access for the base image, Python and npm dependencies, Edge and FFmpeg.
+The command records the built image ID and runs that image as its default
+non-root user with no external network or host mounts. It publishes nothing.
+The host commands and `full --offline` do not require Docker.
+
+The [probe](../../backend/tests/packaged_runtime.py) previews one synthetic
+order, selects its executable case and compiles it through the service using
+the packaged spec and IR schemas. Edge must save the order on a loopback page.
+The same case then runs against a page that replaces the confirmation heading.
+Only a failure at the expected visibility assertion counts as detection.
+Missing attempts, skips, retries, runner errors or missing failure diagnostics
+fail the command. The screenshot, trace and video are checked inside the
+temporary container and removed with it. The host keeps the verification
+summary. Live services and [cross-origin target binding](#browser-target-binding)
+are separate checks.
 
 ### Focused command examples
 
@@ -169,6 +198,7 @@ CI currently runs:
 - Offline orchestrator lifecycle evaluation.
 - OpenAPI export.
 - Frontend API contract type freshness check.
+- Backend image build and loopback browser execution as the image user.
 - Frontend ESLint check.
 - Frontend Prettier format check.
 - Frontend production build.
@@ -326,7 +356,7 @@ distinct critical risk.
 | Frontend format check | Yes | Prettier formatting baseline | `npm run format:check` |
 | Frontend build | Yes | React/Vite production build | `npm run build` |
 | Frontend E2E | Yes | Mocked browser workflow slices | `frontend/e2e/export-approval-gate.spec.js`, `workflow.spec.js`, `jira-workflow.spec.js` |
-| Backend execution runtime | Partial | Playwright Test availability, generated spec execution, consolidated run report mapping | Unit tests cover one Playwright invocation per run and per-case status mapping from the consolidated JSON report; runtime list check remains in validation; full run covered by `scripts/e2e_playwright_workflow.py` when backend and credentials are available |
+| Backend execution runtime | Partial | Packaged compiler, generated spec execution, consolidated report mapping | Unit tests cover report mapping. The [image check](#packaged-browser-execution) verifies a healthy pass and a seeded failure in Edge. The full API workflow in `scripts/e2e_playwright_workflow.py` requires a backend and credentials. |
 | Coverage thresholds | [TODO] | [TODO] | No tracked coverage tool or threshold was found |
 
 ## 4) Mocking and Isolation Strategy

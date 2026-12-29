@@ -67,6 +67,21 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn("unavailable", output.getvalue())
         self.assertFalse(diagnostics.git_state(self.root)["dirty"])
 
+    def test_plan_includes_image_for_runtime_and_packaging_changes(self):
+        for path in (
+            "backend/Dockerfile",
+            ".dockerignore",
+            "schemas/spec.schema.json",
+            "backend/execution_runtime/package-lock.json",
+            "backend/tests/packaged_runtime.py",
+        ):
+            with self.subTest(path=path), redirect_stdout(StringIO()) as output:
+                diagnostics._recommend(self.root, {path})
+                self.assertIn("scripts/verify.py image", output.getvalue())
+        with redirect_stdout(StringIO()) as output:
+            diagnostics._recommend(self.root, {"frontend/package.json"})
+            self.assertNotIn("scripts/verify.py image", output.getvalue())
+
     def test_plan_ignores_changes_unique_to_the_base(self):
         self.git("switch", "-q", "main")
         self.write("backend/app/main.py")

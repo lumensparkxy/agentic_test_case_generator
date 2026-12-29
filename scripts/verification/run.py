@@ -46,9 +46,11 @@ class Run:
             "profile": profile,
             "source": diagnostics.git_state(root),
             "versions": diagnostics.versions(root),
-            "excluded": ["live services", "external browser targets", "generated runtime proof (opt-in)"],
+            "excluded": ["live services", "external browser targets", "target-binding proof (opt-in)"],
             "steps": [],
         }
+        if profile != "image":
+            self.summary["excluded"].append("packaged runtime proof (separate image command)")
         parent = root / "verification-results"
         parent.mkdir(exist_ok=True)
         self.output = Path(tempfile.mkdtemp(dir=parent, prefix=time.strftime("%Y%m%d-%H%M%S-")))
