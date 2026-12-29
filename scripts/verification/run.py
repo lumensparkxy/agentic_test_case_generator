@@ -19,6 +19,8 @@ def environment(home: Path) -> dict[str, str]:
     return {
         "PATH": os.environ["PATH"],
         "HOME": str(home),
+        # Chromium on Linux falls back to "download" for non-ASCII names in the C locale.
+        "LANG": "C.UTF-8" if sys.platform.startswith("linux") else "en_US.UTF-8",
         "CI": "1",
         "TCG_OFFLINE": "1",
         "PYTHON_DOTENV_DISABLED": "1",

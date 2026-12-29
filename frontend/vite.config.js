@@ -9,6 +9,18 @@ export default defineConfig({
 		offline && {
 			name: "offline-readiness",
 			apply: "serve",
+			transformIndexHtml(html) {
+				// Keep the app's Inter metrics without depending on Google Fonts in CI.
+				const localFont = `<style>@font-face {
+					font-family: "Inter";
+					font-weight: 400 800;
+					font-display: swap;
+					src: url("/node_modules/@fontsource-variable/inter/files/inter-latin-standard-normal.woff2") format("woff2");
+				}</style>`;
+				return html
+					.replace(/<link\b[^>]*https:\/\/fonts\.(?:googleapis|gstatic)\.com[^>]*>/g, "")
+					.replace("</head>", localFont + "</head>");
+			},
 			configureServer(server) {
 				const nonce = process.env.TCG_VITE_NONCE;
 				if (!nonce) return;

@@ -41,6 +41,7 @@ class RunnerTests(unittest.TestCase):
                 env = environment(self.root) | settings(profile)
                 self.assertNotIn("private-marker", str(env))
                 self.assertEqual(env["PYTHON_DOTENV_DISABLED"], "1")
+                self.assertTrue(env["LANG"].endswith(".UTF-8"))
                 self.assertEqual(env["E2E_LIVE"], "0")
                 self.assertNotIn("PETF_EXECUTION_TARGET_CHROMIUM_TEST", env)
                 for prefix in ("E2E", "VITE"):

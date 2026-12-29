@@ -80,7 +80,8 @@ the change.
 
 The runner supplies synthetic credentials in a clean child environment,
 ignores developer dotenv files and checks each private Vite server's identity
-and flags. A failing command, unexpected skip, missing prerequisite or
+and flags. Browser checks use a UTF-8 locale and a pinned local Inter font
+so layout checks can run without Google Fonts. A failing command, unexpected skip, missing prerequisite or
 interruption returns a nonzero exit code. The console points to
 `verification-results/<run>/summary.json` with revision, dirty state, tool
 versions, timings and test IDs grouped by outcome. Flaky cases passed on retry.
