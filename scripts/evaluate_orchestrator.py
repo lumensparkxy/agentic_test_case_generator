@@ -11,11 +11,13 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
+for directory in (REPO_ROOT, BACKEND_DIR):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
 
 from app.models import QaProjectDetail, QaProjectExecutionRun, QaProjectStageSnapshot, QaProjectStageState
 from app.services.orchestrator_service import build_orchestrator_status
+from scripts import benchmark_checks
 
 BASE_TIME = datetime(2026, 6, 13, 9, 0, tzinfo=timezone.utc)
 
@@ -661,8 +663,8 @@ def _evaluate_expectations(result: dict[str, Any], expectation: dict[str, Any] |
     return {"checks": checks, "all_met": all(check["met"] for check in checks)}
 
 
-def _build_benchmark_result(input_path: Path, expectation_path: Path | None, fixture: dict[str, Any]) -> dict[str, Any]:
-    expectation = _load_json(expectation_path) if expectation_path and expectation_path.exists() else None
+def _build_benchmark_result(input_path: Path, expectation_path: Path, fixture: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
+    expectation = benchmark_checks.load_expectation(expectation_path, benchmark_checks.ORCHESTRATOR, strict=strict)
     project = _build_project(fixture)
     status = build_orchestrator_status(project)
     resumed_project = QaProjectDetail.model_validate(json.loads(project.model_dump_json()))
@@ -671,8 +673,8 @@ def _build_benchmark_result(input_path: Path, expectation_path: Path | None, fix
     resumed_primary = _primary_action(resumed_status)
     result = {
         "name": str((expectation or {}).get("name") or fixture.get("name") or input_path.stem),
-        "input_file": str(input_path.relative_to(REPO_ROOT)),
-        "expectation_file": str(expectation_path.relative_to(REPO_ROOT)) if expectation_path and expectation_path.exists() else None,
+        "input_file": benchmark_checks.report_path(input_path),
+        "expectation_file": benchmark_checks.report_path(expectation_path) if expectation is not None else None,
         "description": str((expectation or {}).get("description") or fixture.get("description") or ""),
         "execution_mode": "offline-deterministic",
         "status": status.model_dump(mode="json"),
@@ -691,15 +693,13 @@ def _build_benchmark_result(input_path: Path, expectation_path: Path | None, fix
     return result
 
 
-def _load_payloads(input_dir: Path, expectation_dir: Path) -> list[tuple[Path, Path | None, dict[str, Any]]]:
-    payloads: list[tuple[Path, Path | None, dict[str, Any]]] = []
-    for input_path in sorted(input_dir.glob("*.json")):
-        expectation_path = expectation_dir / input_path.name
-        payloads.append((input_path, expectation_path if expectation_path.exists() else None, _load_json(input_path)))
-    return payloads
+def _load_payloads(input_dir: Path, expectation_dir: Path) -> list[tuple[Path, Path, dict[str, Any]]]:
+    return [(path, expectation_dir / path.name, _load_json(path)) for path in sorted(input_dir.glob("*.json"))]
 
 
 def _build_overall_summary(results: list[dict[str, Any]], strict: bool) -> dict[str, Any]:
+    if strict:
+        benchmark_checks.require_checks(results)
     if not results:
         return {"benchmark_count": 0, "all_expectations_met": True, "strict_mode": strict}
     precision_values = [float(result["metrics"]["impact_precision"]) for result in results if result["metrics"]["baseline_test_case_count"]]
@@ -759,7 +759,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--output-json", default="", help="Optional path to write the evaluation report as JSON.")
     parser.add_argument("--offline", action="store_true", help="Accepted for parity with other benchmark scripts; scenarios are always offline.")
-    parser.add_argument("--strict", action="store_true", help="Exit with a non-zero status code if any expectation is unmet.")
+    parser.add_argument("--strict", action="store_true", help="Require valid expectations for each input and fail if any check is unmet.")
     return parser.parse_args()
 
 
@@ -775,8 +775,12 @@ def main() -> int:
         print(f"No benchmark input files were found in {input_dir}", file=sys.stderr)
         return 2
 
-    results = [_build_benchmark_result(input_path, expectation_path, fixture) for input_path, expectation_path, fixture in payloads]
-    overall = _build_overall_summary(results, strict=args.strict)
+    try:
+        results = [_build_benchmark_result(input_path, expectation_path, fixture, strict=args.strict) for input_path, expectation_path, fixture in payloads]
+        overall = _build_overall_summary(results, strict=args.strict)
+    except benchmark_checks.ExpectationError as exc:
+        print(f"Invalid benchmark expectation: {exc}", file=sys.stderr)
+        return 2
 
     print(f"Evaluated {overall['benchmark_count']} orchestrator benchmark fixture(s).")
     for result in results:

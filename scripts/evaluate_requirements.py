@@ -12,8 +12,11 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
+for directory in (REPO_ROOT, BACKEND_DIR):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
+
+from scripts import benchmark_checks
 
 requirements_agent = importlib.import_module("app.agents.requirements_agent")
 adk_client = importlib.import_module("app.adk_client")
@@ -304,11 +307,13 @@ def _run_requirement_fixture(fixture: dict[str, Any], execution_mode: str) -> di
 
 def _build_benchmark_result(
     input_path: Path,
-    expectation_path: Path | None,
+    expectation_path: Path,
     fixture: dict[str, Any],
     execution_mode: str,
+    *,
+    strict: bool = False,
 ) -> dict[str, Any]:
-    expectation = _load_json(expectation_path) if expectation_path and expectation_path.exists() else None
+    expectation = benchmark_checks.load_expectation(expectation_path, benchmark_checks.REQUIREMENTS, strict=strict)
     workflow_result = _run_requirement_fixture(fixture, execution_mode)
     requirements = workflow_result.get("requirements") or []
     review = dict(workflow_result.get("review") or {})
@@ -327,8 +332,8 @@ def _build_benchmark_result(
 
     return {
         "name": str((expectation or {}).get("name") or fixture.get("name") or input_path.stem),
-        "input_file": str(input_path.relative_to(REPO_ROOT)),
-        "expectation_file": str(expectation_path.relative_to(REPO_ROOT)) if expectation_path and expectation_path.exists() else None,
+        "input_file": benchmark_checks.report_path(input_path),
+        "expectation_file": benchmark_checks.report_path(expectation_path) if expectation is not None else None,
         "description": str((expectation or {}).get("description") or fixture.get("description") or ""),
         "execution_mode": execution_mode,
         "mode": str(fixture.get("mode") or "extract"),
@@ -342,6 +347,8 @@ def _build_benchmark_result(
 
 
 def _build_overall_summary(results: list[dict[str, Any]], strict: bool) -> dict[str, Any]:
+    if strict:
+        benchmark_checks.require_checks(results)
     if not results:
         return {
             "benchmark_count": 0,
@@ -416,7 +423,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Exit with a non-zero status code if any benchmark expectation is unmet.",
+        help="Require valid expectations for each input and fail if any check is unmet.",
     )
     return parser.parse_args()
 
@@ -439,20 +446,15 @@ def main() -> int:
     if execution_mode == "offline-fallback" and not args.offline:
         print("No GOOGLE_API_KEY or GEMINI_API_KEY detected; using offline fallback mode.")
 
-    results = []
-    for input_path in input_paths:
-        fixture = _load_json(input_path)
-        expectation_path = expectation_dir / input_path.name
-        results.append(
-            _build_benchmark_result(
-                input_path,
-                expectation_path if expectation_path.exists() else None,
-                fixture,
-                execution_mode,
-            )
-        )
-
-    overall = _build_overall_summary(results, strict=args.strict)
+    try:
+        results = [
+            _build_benchmark_result(input_path, expectation_dir / input_path.name, _load_json(input_path), execution_mode, strict=args.strict)
+            for input_path in input_paths
+        ]
+        overall = _build_overall_summary(results, strict=args.strict)
+    except benchmark_checks.ExpectationError as exc:
+        print(f"Invalid benchmark expectation: {exc}", file=sys.stderr)
+        return 2
     print(f"Evaluated {overall['benchmark_count']} requirement benchmark fixture(s).")
     for result in results:
         _print_result(result)

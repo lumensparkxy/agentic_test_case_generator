@@ -168,6 +168,24 @@ CI currently runs:
 
 Evidence: `.github/workflows/ci.yml`.
 
+### Strict benchmark expectations
+
+With `--strict`, the requirements and orchestrator evaluators require a JSON
+object with the same filename as each input in the matching expectation
+directory. See the [requirements](../../scripts/benchmark_requirement_expectations/)
+and [orchestrator](../../scripts/benchmark_orchestrator_expectations/) examples.
+Use `--input-dir` and `--expectation-dir` to try a separate set of fixtures.
+
+Each file must produce at least one check. A name, description or disabled
+option alone cannot pass. The [expectation definitions](../../scripts/benchmark_checks.py)
+list accepted fields and types. Use JSON booleans and numbers directly.
+Concept coverage requires a nonempty list of concepts with nonblank keywords.
+
+Both commands exit with code 2 for missing or invalid expectations, including
+duplicate or unknown keys. The error identifies the file and reason. A valid
+check that fails returns code 1 and still produces the requested `--output-json`
+report. Omit `--strict` to explore inputs without expectation files.
+
 ### Critical regression selection
 
 Use discovery to see the current selections. These priorities apply to

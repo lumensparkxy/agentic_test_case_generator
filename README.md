@@ -356,7 +356,7 @@ To measure the requirements agent against the document-style benchmark fixtures 
 Useful options:
 
 - `--offline` to force deterministic heuristic mode even if model credentials are present
-- `--strict` to fail the run when any expected benchmark trait is unmet
+- `--strict` to require a matching [expectation file](docs/codebase/TESTING.md#strict-benchmark-expectations) for every input and fail on any unmet check
 - `--output-json path/to/report.json` to save the benchmark report as JSON
 
 If no `GOOGLE_API_KEY` or `GEMINI_API_KEY` is configured, the script automatically uses offline fallback mode and still reports structural baseline metrics for extraction quality.
