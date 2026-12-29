@@ -121,7 +121,7 @@ test.describe("Mobile Firebase startup", () => {
 	});
 });
 
-test.describe("Live project workbench acceptance", () => {
+test.describe("Live project workbench acceptance", { tag: "@live" }, () => {
 	test.describe.configure({ retries: 0, timeout: 12 * 60 * 1000 });
 	test.skip(
 		process.env.E2E_LIVE !== "1",

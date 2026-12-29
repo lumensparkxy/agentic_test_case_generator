@@ -285,7 +285,7 @@ const faults = [
 	["wrong-saved-attendees", "attendee-boundaries", "show submitted attendees on the first saved record", "8"],
 ];
 
-test("Room Booking controls distinguish healthy behavior from seeded faults", async ({ browser }, testInfo) => {
+test("Room Booking controls distinguish healthy behavior from seeded faults", { tag: "@target" }, async ({ browser }, testInfo) => {
 	test.skip(!process.env.E2E_ROOM_BOOKING_TARGETS, "Run with scripts/evaluate_room_booking.py");
 	test.setTimeout(120_000);
 	const targets = JSON.parse(process.env.E2E_ROOM_BOOKING_TARGETS);

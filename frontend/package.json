@@ -11,9 +11,11 @@
 		"format": "prettier --write \"src/**/*.{js,jsx,css}\" \"e2e/**/*.{js,mjs}\" \"*.js\"",
 		"format:check": "prettier --check \"src/**/*.{js,jsx,css}\" \"e2e/**/*.{js,mjs}\" \"*.js\"",
 		"preview": "vite preview",
+		"check:e2e:p1": "node --test p1-selection.test.js",
 		"test:e2e": "playwright test",
-		"test:e2e:p1": "npm run test:e2e:home-first -- --grep @p1",
-		"test:e2e:home-first": "playwright test e2e/guided-desktop.spec.js e2e/project-sync.spec.js e2e/desktop-review.spec.js e2e/context-notes.spec.js e2e/quality-feedback.spec.js e2e/test-generation-repair.spec.js e2e/impact-update-flow.spec.js e2e/impact-application.spec.js e2e/use-case-generation.spec.js e2e/requirement-import-review.spec.js e2e/jira-workflow.spec.js e2e/knowledge.spec.js e2e/scenario-review-table.spec.js e2e/shared-project-design.spec.js e2e/export-approval-gate.spec.js e2e/improve-tests.spec.js e2e/home-workspace.spec.js e2e/workflow-navigation.spec.js e2e/contextual-next-action.spec.js e2e/use-case-review.spec.js e2e/review-inbox.spec.js e2e/automation-preview-consistency.spec.js e2e/multi-environment-execution.spec.js e2e/responsive-reflow.spec.js e2e/runs-reports-index.spec.js e2e/saved-file-report.spec.js e2e/accessibility-navigation.spec.js e2e/workspace-shell.spec.js e2e/reviewed-design-workspaces.spec.js e2e/booking-fault-evidence.spec.js",
+		"test:e2e:p1": "npm run check:e2e:p1 && npm run test:e2e:p1:cases --",
+		"test:e2e:p1:cases": "npm run test:e2e:home-first -- --grep \"(?:^|\\s)@p1(?=\\s|$)\"",
+		"test:e2e:home-first": "playwright test --grep-invert \"(?:^|\\s)@(live|target)(?=\\s|$)\" e2e/guided-desktop.spec.js e2e/project-sync.spec.js e2e/desktop-review.spec.js e2e/context-notes.spec.js e2e/quality-feedback.spec.js e2e/test-generation-repair.spec.js e2e/impact-update-flow.spec.js e2e/impact-application.spec.js e2e/use-case-generation.spec.js e2e/requirement-import-review.spec.js e2e/requirement-source-evidence.spec.js e2e/jira-workflow.spec.js e2e/knowledge.spec.js e2e/scenario-review-table.spec.js e2e/shared-project-design.spec.js e2e/export-approval-gate.spec.js e2e/improve-tests.spec.js e2e/home-workspace.spec.js e2e/workflow-navigation.spec.js e2e/contextual-next-action.spec.js e2e/use-case-review.spec.js e2e/review-inbox.spec.js e2e/automation-preview-consistency.spec.js e2e/multi-environment-execution.spec.js e2e/responsive-reflow.spec.js e2e/runs-reports-index.spec.js e2e/saved-file-report.spec.js e2e/accessibility-navigation.spec.js e2e/workspace-shell.spec.js e2e/reviewed-design-workspaces.spec.js e2e/booking-fault-evidence.spec.js",
 		"test:e2e:headed": "playwright test --headed"
 	},
 	"dependencies": {
