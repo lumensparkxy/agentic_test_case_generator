@@ -35,6 +35,58 @@ skill installers, Firebase login, or cloud setup as routine local validation.
 Rerun a passing check after relevant edits, dependency/base changes, failures, or
 new evidence; do not rerun it solely to repeat the result.
 
+### Shared offline verification
+
+Use Python 3.14 in `.venv` and Node 26 on macOS or Linux. Follow the
+[setup instructions](../../README.md#2-backend) for both backend requirements
+files and the npm installs. In `frontend/`, run `npx playwright install chromium`
+once after `npm ci`. The separate execution runtime has its own dependencies.
+
+Run these commands from the repository root. Select the checks that match
+the change.
+
+```bash
+.venv/bin/python scripts/verify.py doctor
+.venv/bin/python scripts/verify.py plan --base origin/main
+.venv/bin/python scripts/verify.py check --area frontend --spec e2e/requirement-source-evidence.spec.js
+.venv/bin/python scripts/verify.py check --area frontend --profile workspace --spec e2e/intake-workspace.spec.js
+.venv/bin/python scripts/verify.py check --area frontend --profile continuation --spec e2e/approval-continuation.spec.js
+.venv/bin/python scripts/verify.py ci backend
+.venv/bin/python scripts/verify.py ci frontend
+.venv/bin/python scripts/verify.py full --offline
+```
+
+- `doctor` and `plan` are read-only. They use local Git references and cannot
+  establish remote freshness. Supply `--base` for a dependency branch or a
+  missing `origin/main`. The doctor checks active Python package presence,
+  direct npm packages against their lockfiles and the installed Playwright
+  headless shell. Use `python -m pip check` for Python dependency compatibility.
+- `plan` considers commits since the merge base, staged and unstaged changes,
+  and untracked files. Use the matrix above for behavior the paths cannot reveal.
+- `check` takes one literal path relative to `frontend/`. Choose the build
+  matching the behavior. The default uses synthetic Firebase settings for
+  mocked sign-in. The workspace build enables project workspaces. The
+  continuation build also enables approval continuation. For a fixed port,
+  add `--base-url http://127.0.0.1:5180`. An occupied port fails safely.
+- `ci backend` and `ci frontend` run the same checks as the protected jobs.
+  Setup and artifact transfer remain in Actions. The frontend job checks
+  P1 discovery before browser execution and runs the two feature builds
+  separately. CI uses one browser worker and the configured Playwright retry.
+  Use `--workers 3` locally to change concurrency.
+- `full --offline` broadens backend and default browser discovery and runs
+  the same feature profiles. Live and external target cases are excluded.
+  A feature-dependent skip must run in a complementary build. The generated
+  runtime Chromium proof is a separate opt-in check and stays visible as a skip.
+
+The runner supplies synthetic credentials in a clean child environment,
+ignores developer dotenv files and checks each private Vite server's identity
+and flags. A failing command, unexpected skip, missing prerequisite or
+interruption returns a nonzero exit code. The console points to
+`verification-results/<run>/summary.json` with revision, dirty state, tool
+versions, timings and test IDs grouped by outcome. Flaky cases passed on retry.
+Each browser profile has a Vite log, HTML report and failure diagnostics.
+Keep those ignored files local and inspect them before sharing.
+
 ### Focused command examples
 
 Run Python commands from the repository root after activating `.venv`. Replace
@@ -102,56 +154,15 @@ Codebase scans are for explicit mapping/documentation tasks and are not a
 validation prerequisite. Instruction/skill maintenance is described in
 [Developer skills](../developer-skills.md).
 
-The Playwright config expects an existing `E2E_BASE_URL`. For local frontend
-E2E runs, start `npm run dev -- --host 127.0.0.1` in a separate frontend shell
-and run the specs with `E2E_BASE_URL=http://127.0.0.1:5173`; CI performs the
-same server startup and readiness check explicitly. To run the default
-Priority 1 (P1) profile in a second frontend shell, use a disposable secret.
-
-```bash
-CI=1 JWT_SECRET_KEY=local-chromium-regression-test-secret E2E_BASE_URL=http://127.0.0.1:5173 npm test
-```
-
-The default P1 profile uses mocked API fixtures, a seeded session and local
-Vite. CI also runs separate workspace and draft recovery profiles with their
-feature flags enabled. See [critical regression selection](#critical-regression-selection)
-for the browser-free check.
-
-To run broader default-profile browser checks, start Vite from `frontend/` with dummy
-Firebase web settings. These settings expose the anonymous provider chooser for
-the UI checks. The tests use a disposable JWT for authenticated fixtures.
-
-```bash
-VITE_API_BASE=http://127.0.0.1:8000 \
-VITE_FIREBASE_API_KEY=offline-ui-smoke-key \
-VITE_FIREBASE_AUTH_DOMAIN=offline-ui-smoke.example.test \
-VITE_FIREBASE_PROJECT_ID=demo-offline-ui-smoke \
-VITE_FIREBASE_APP_ID=1:12345:web:0000000000000000000000 \
-VITE_FIREBASE_ENABLE_GOOGLE_AUTH=true \
-VITE_FIREBASE_ENABLE_MICROSOFT_AUTH=true \
-VITE_FIREBASE_ENABLE_APPLE_AUTH=true \
-npm run dev -- --host 127.0.0.1 --strictPort
-```
-
-In another `frontend/` shell, run the complete selection with the live suites
-disabled:
-
-```bash
-JWT_SECRET_KEY=local-chromium-regression-test-secret \
-E2E_FIREBASE_FIXTURE_API_KEY=offline-ui-smoke-key \
-E2E_BASE_URL=http://127.0.0.1:5173 E2E_LIVE=0 E2E_LOCAL_WORKBENCH=0 \
-npm run test:e2e -- --workers=4 --retries=0
-```
-
-`E2E_FIREBASE_FIXTURE_API_KEY` must match the dummy Vite key above. The restored
-session test uses the browser Firebase SDK with intercepted Firebase and backend
-responses. Use disposable web settings for this test.
+The lower-level npm commands above expect a running server at `E2E_BASE_URL`
+and may read your checkout's own settings. For offline checks without manual
+server or authentication setup, use [the shared runner](#shared-offline-verification).
 
 CI currently runs:
 
 - Backend Ruff lint check.
 - Backend Ruff format check.
-- Selected backend unittest methods.
+- Verification runner regressions and selected backend unittest methods.
 - Offline requirement evaluation.
 - Offline generation evaluation.
 - Offline orchestrator lifecycle evaluation.
@@ -164,7 +175,7 @@ CI currently runs:
   recovery profiles. Broader responsive and accessibility checks remain available separately.
 - Playwright HTML reports, failure screenshots/videos, and retry traces uploaded
   as `frontend-playwright-<run>-<attempt>` Actions artifacts for 14 days. No
-  generated artifact is committed.
+  generated artifact is committed. The backend summary is retained for the same 14 days.
 
 Evidence: `.github/workflows/ci.yml`.
 
@@ -243,7 +254,7 @@ Examples of critical outcomes by spec
 | `accessibility-navigation` | Check Use Cases for serious or critical Axe violations at 1440px |
 
 `npm test` and `npm run test:e2e:p1` check the selection before executing it.
-CI runs the same check before installing Chromium, then invokes the internal
+CI runs the same check before starting Vite, then invokes the internal
 `test:e2e:p1:cases` command that the check inspected. Use broader suites
 when a change affects additional cases.
 

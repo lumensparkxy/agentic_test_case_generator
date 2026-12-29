@@ -54,7 +54,8 @@ class ConfigSettingsTests(unittest.TestCase):
             temp_root = Path(tmpdir)
             (temp_root / ".env").write_text("EXAMPLE_KEY=from_project_env\n", encoding="utf-8")
 
-            with patch.dict(os.environ, {"EXAMPLE_KEY": "from_process_env"}, clear=False):
+            # Re-enable dotenv only for the isolated fixture in offline verification.
+            with patch.dict(os.environ, {"EXAMPLE_KEY": "from_process_env"}, clear=True):
                 with patch("app.config.REPO_ROOT", temp_root), patch("app.config.Path.cwd", return_value=temp_root):
                     _load_environment_file()
 

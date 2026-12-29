@@ -406,7 +406,7 @@ async function setup(
 const quality = (page) => page.getByRole("region", { name: "Saved suite quality", exact: true });
 const exportDesign = (page) => page.getByRole("button", { name: "Export reviewed design as JSON API/Import ready", exact: true });
 
-test.describe("Exact suite evidence across Review and Deliver", () => {
+test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspace-only" }, () => {
 	test.skip(!v2, "Requires the opt-in project workspaces");
 
 	test("delivers a reasoned draft for an exact suite with an unverified recorded proof", async ({ page }, testInfo) => {
@@ -1233,7 +1233,7 @@ test("keeps the current suite export available after an earlier request for chan
 	expect(errors).toEqual([]);
 });
 
-test("flag-off keeps the existing draft export gate despite server evidence", { tag: "@p1" }, async ({ page }) => {
+test("flag-off keeps the existing draft export gate despite server evidence", { tag: ["@p1", "@legacy-only"] }, async ({ page }) => {
 	test.skip(v2, "Requires the legacy workspace build");
 	const { errors, writes, historicalRun } = await setup(page);
 	await page.goto(`${root}/reports`);

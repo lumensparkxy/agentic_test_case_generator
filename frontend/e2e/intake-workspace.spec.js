@@ -314,7 +314,7 @@ async function compareUploadedSource(page) {
 	await expect(heading(page, "Compare incoming requirements")).toBeFocused();
 }
 
-test.describe("Intake and scope in the 2.0 workspaces", () => {
+test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only" }, () => {
 	test.skip(process.env.E2E_PROJECT_WORKSPACES_V2 !== "true", "Requires VITE_PROJECT_WORKSPACES_V2=true on the frontend");
 
 	test("pastes, compares and prepares context together, then records an explicit scope decision", async ({ page }, testInfo) => {
