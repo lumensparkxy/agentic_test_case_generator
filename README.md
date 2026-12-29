@@ -1,20 +1,37 @@
 # Test Engineer Agent
 
-> From messy requirements to executable evidence—before the next release.
+Turn requirements into test cases that reviewers can trace back to the original
+text. Google ADK agents draft and refine the cases. Reviewers approve them,
+then a separate service checks which cases can run in Playwright.
+
+[Follow one requirement](#follow-one-requirement) ·
+[Open the app](https://test-engineer-agent.maswadkar.com/) ·
+[Architecture](#architecture) ·
+[Validation results](#validation-evidence)
+
+**Recorded regression results** · 375 backend tests passed and 130 of 130 checks
+passed in the Home-first browser suite. In a separate Playwright workflow,
+20 of 31 approved cases qualified for automation. All five selected browser
+checks passed. [See the fixtures and limits of these results](#validation-evidence).
 
 ![Test Engineer Agent — requirements to traceable tests and evidence](docs/assets/test-engineer-agent-devpost-thumbnail.png)
 
-[Live application](https://test-engineer-agent.maswadkar.com/) ·
-[Architecture diagram](docs/assets/test-engineer-agent-architecture.png) ·
-[Editable diagram source](docs/assets/test-engineer-agent-architecture.drawio) ·
-[Devpost submission package](docs/hackathon/all-things-agentic-submission.md)
+## Follow one requirement
 
-Test Engineer Agent is a policy-bounded AI QA teammate that converts fragmented
-requirements and public product context into source-linked use cases, coverage
-plans, structured test cases, executable Playwright candidates, and durable run
-evidence. Google ADK powers the reasoning and quality-control workflows; typed
-contracts and deterministic services compile, execute, persist, and audit the
-results while humans retain approval authority.
+1. **Read the source.** [Sample requirement REQ-002](docs/hackathon/demo-requirements.md)
+   specifies what a visitor should see after choosing **Sign in**.
+2. **Review the case.** Check the proposed steps and expected result against
+   REQ-002. The dialog should be titled **Choose a sign-in method** and offer
+   Google, Microsoft and Apple.
+3. **Check the browser.** Preview the approved case for automation. If it is
+   eligible, select it for a Playwright run and inspect the result alongside
+   the requirement. A reviewer can still see cases that need manual testing.
+
+The [illustrated walkthrough (no sign-in required)](https://resume.maswadkar.com/work/agentic-test-case-generator/)
+uses synthetic data. See the [architecture diagram](docs/assets/test-engineer-agent-architecture.png),
+[editable source](docs/assets/test-engineer-agent-architecture.drawio) and
+[Devpost submission package](docs/hackathon/all-things-agentic-submission.md)
+for implementation details.
 
 ## Why Google ADK
 
