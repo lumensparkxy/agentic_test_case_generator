@@ -135,7 +135,7 @@ async function repairDirectorySource(page, fixture, suite, { target, faultMarker
 	return { updated, repaired, keptCase };
 }
 
-test.describe("Isolated browser workbench", () => {
+test.describe("Isolated browser workbench", { tag: "@live" }, () => {
 	test.describe.configure({ retries: 0, timeout: 12 * 60 * 1000 });
 	test.skip(process.env.E2E_LOCAL_WORKBENCH !== "1", "Run via scripts/e2e_workbench_local.py with its isolated Firestore emulator.");
 

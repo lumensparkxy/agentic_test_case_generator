@@ -84,7 +84,7 @@ function checksRejectedBooking(candidate) {
 
 test.use({ trace: "off", video: "off" });
 
-test.describe("Generated Room Booking execution", () => {
+test.describe("Generated Room Booking execution", { tag: "@live" }, () => {
 	test.describe.configure({ retries: 0, timeout: 20 * 60 * 1000 });
 	test.skip(process.env.E2E_ROOM_BOOKING_WORKBENCH !== "1", "Run via scripts/e2e_workbench_local.py --fixture room-booking");
 

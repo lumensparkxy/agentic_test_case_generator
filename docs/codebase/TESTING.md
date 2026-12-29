@@ -105,21 +105,19 @@ validation prerequisite. Instruction/skill maintenance is described in
 The Playwright config expects an existing `E2E_BASE_URL`. For local frontend
 E2E runs, start `npm run dev -- --host 127.0.0.1` in a separate frontend shell
 and run the specs with `E2E_BASE_URL=http://127.0.0.1:5173`; CI performs the
-same server startup and readiness check explicitly. The protected frontend
-gate runs only Priority 1 (P1) cases:
+same server startup and readiness check explicitly. To run the default
+Priority 1 (P1) profile in a second frontend shell, use a disposable secret.
 
 ```bash
-CI=1 E2E_BASE_URL=http://127.0.0.1:5173 npm run test:e2e:p1
+CI=1 JWT_SECRET_KEY=local-chromium-regression-test-secret E2E_BASE_URL=http://127.0.0.1:5173 npm test
 ```
 
-The P1 script filters the existing `test:e2e:home-first` file list by `@p1`,
-so it cannot accidentally include the separate live-service workflow specs.
-An empty selection fails through Playwright's default no-tests behavior.
-The script is intentionally synthetic: it uses mocked API fixtures, a seeded
-test session, and local Vite only. It does not call Firebase, a model, a live
-backend, production, or an external integration.
+The default P1 profile uses mocked API fixtures, a seeded session and local
+Vite. CI also runs separate workspace and draft recovery profiles with their
+feature flags enabled. See [critical regression selection](#critical-regression-selection)
+for the browser-free check.
 
-To run every offline browser spec, start Vite from `frontend/` with dummy
+To run broader default-profile browser checks, start Vite from `frontend/` with dummy
 Firebase web settings. These settings expose the anonymous provider chooser for
 the UI checks. The tests use a disposable JWT for authenticated fixtures.
 
@@ -153,7 +151,7 @@ CI currently runs:
 
 - Backend Ruff lint check.
 - Backend Ruff format check.
-- Backend unittest suite.
+- Selected backend unittest methods.
 - Offline requirement evaluation.
 - Offline generation evaluation.
 - Offline orchestrator lifecycle evaluation.
@@ -162,8 +160,8 @@ CI currently runs:
 - Frontend ESLint check.
 - Frontend Prettier format check.
 - Frontend production build.
-- The P1 mocked E2E gate described below. The full responsive, accessibility,
-  presentation, and edge-case matrices remain available separately.
+- P1 discovery and mocked browser execution, then the V2 workspace and draft
+  recovery profiles. Broader responsive and accessibility checks remain available separately.
 - Playwright HTML reports, failure screenshots/videos, and retry traces uploaded
   as `frontend-playwright-<run>-<attempt>` Actions artifacts for 14 days. No
   generated artifact is committed.
@@ -172,22 +170,17 @@ Evidence: `.github/workflows/ci.yml`.
 
 ### Critical regression selection
 
-Routine CI runs **67 selected backend methods and 28 browser cases**. This
-replaces 577 backend methods and 50 previously tagged browser cases in the
-required gate. Offline benchmarks, API contracts, lint, formatting and frontend
-build checks remain required. Test selection is independent of priorities in
-generated customer test suites.
-
-Run the small gate:
+Use discovery to see the current selections. These priorities apply to
+repository regressions independently of generated customer test suites.
 
 ```bash
 # Repository root; use .venv
 python scripts/run_backend_p1.py --list
 python scripts/run_backend_p1.py
 
-# frontend/; start Vite or use an existing local server
-npm test -- --list
-E2E_BASE_URL=http://localhost:5173 npm test
+# frontend/ with npm dependencies installed, no server or browser needed
+npm run check:e2e:p1
+npm run test:e2e:p1 -- --list
 ```
 
 The backend allowlist is [priority1.txt](../../backend/tests/priority1.txt).
@@ -198,31 +191,43 @@ concurrent updates, retained source approval, truthful model output, durable
 repair, export gates and execution admission. A test with multiple subcases
 still counts as one method; counts are not a measure of complete coverage.
 
-Browser `@p1` tags select the following distinct critical outcomes:
+The [browser selection check](../../frontend/p1-selection.test.js) uses
+Playwright JSON discovery to compare all exact `@p1` tags against the cases
+selected by the Home-first file list and P1 filter. It compares project and
+test IDs, so replacing one test with another also fails. It reports missing,
+unexpected, duplicate or statically skipped cases and rejects an empty gate.
+Discovery cannot detect a skip inside a running test body.
 
-| Spec | Cases | Critical outcome |
-| --- | ---: | --- |
-| `quality-feedback` | 1 | Record a missing login, backfill a non-secret reference, propose scoped learning and retain pending verification |
-| `home-workspace` | 2 | Create a durable project; reject prior-user state after logout |
-| `requirement-import-review` | 2 | Preserve imported identities/approvals; reject stale apply |
-| `use-case-generation` | 3 | New generation requires review; unapproved requirements block generation; guidance stays singular across generation/review/reload without React key errors |
-| `use-case-review` | 2 | Review exact snapshot/revision; preserve feedback on conflict |
-| `scenario-review-table` | 2 | Edits revoke approval; structural score cannot replace semantics/human review |
-| `context-notes` | 1 | Save notes without links, preserve approved requirements, and restore exact notes after reload |
-| `contextual-next-action` | 2 | Confirm regeneration safely; saved enriched context survives reload |
-| `test-generation-repair` | 2 | Explicit repair requires review; failure preserves the suite |
-| `impact-application` | 4 | Submit once; recover across tabs/refresh; reconcile lost success; reject cross-project completion |
-| `improve-tests` | 1 | Failed save preserves feedback and suite for retry |
-| `export-approval-gate` | 1 | Draft override needs a reason and exports inspectable formats |
-| `automation-preview-consistency` | 2 | Only selected executable IDs run; blocked readiness sends no run request |
-| `knowledge` | 2 | Effective guidance/holds are visible; unavailable capability never implies enabled |
-| `accessibility-navigation` | 1 | Use Cases has no serious/critical Axe violations at 1440px |
+When adding a critical offline case, tag the test or its suite `@p1` and
+include its spec in `test:e2e:home-first` in [package.json](../../frontend/package.json).
+Mark live suites `@live` and cases requiring a separate benchmark target
+`@target`. Keep their opt-in conditions and leave both groups out of P1.
 
-The complete backend and **282 mocked browser** suites remain available on
-demand. No assertions or tests were deleted. The critical gate omits alternate
-viewports, secondary navigation/filter/report cases, mocked JIRA journeys and
-many alternate failure variants. Run affected specs/modules for those changes;
-use full suites for shared changes or release validation:
+Examples of critical outcomes by spec
+
+| Spec | Critical outcome |
+| --- | --- |
+| `quality-feedback` | Record a missing login, backfill a non-secret reference and keep proposed learning pending verification |
+| `home-workspace` | Create a durable project and reject prior-user state after logout |
+| `requirement-import-review` | Preserve imported identities and approvals and reject stale changes |
+| `requirement-source-evidence` | Keep original and normalized IDs in the downloaded mapping and withhold unverified source text |
+| `use-case-generation` | Require approved requirements and fresh review, and keep guidance unique across reloads |
+| `use-case-review` | Review the exact snapshot and preserve feedback on conflict |
+| `scenario-review-table` | Revoke approval on edits and require semantic and human review independently of structural scores |
+| `context-notes` | Save notes without links and restore them without changing approvals |
+| `contextual-next-action` | Confirm regeneration and restore enriched context after reload |
+| `test-generation-repair` | Require review after repair and preserve the suite on failure |
+| `impact-application` | Submit once, recover across tabs, reconcile lost responses and reject cross-project completion |
+| `improve-tests` | Preserve feedback and the suite for retry after a failed save |
+| `export-approval-gate` | Require a reason to export a draft |
+| `automation-preview-consistency` | Run only selected executable IDs and send no request when blocked |
+| `knowledge` | Show effective guidance and holds without implying unavailable features are enabled |
+| `accessibility-navigation` | Check Use Cases for serious or critical Axe violations at 1440px |
+
+`npm test` and `npm run test:e2e:p1` check the selection before executing it.
+CI runs the same check before installing Chromium, then invokes the internal
+`test:e2e:p1:cases` command that the check inspected. Use broader suites
+when a change affects additional cases.
 
 ```bash
 # Repository root
@@ -232,12 +237,10 @@ npm run test:e2e:home-first -- --list
 E2E_BASE_URL=http://localhost:5173 npm run test:e2e:home-first
 ```
 
-`npm run test:e2e -- <spec>` remains available for an affected spec without the
-P1 filter. `npm test` / `npm run test:e2e:p1` are the default critical selection.
-The browser cases use mocked APIs; they do not establish live model, Firebase,
-external integration or complete responsive/accessibility behavior. Add a P1
-entry only for a distinct critical risk; avoid tagging every equivalent matrix
-variant. Review discovery output whenever the selection changes.
+`npm run test:e2e -- <spec>` runs an affected spec without the P1 filter.
+Mocked API checks do not establish live model, Firebase, external integration
+or complete responsive and accessibility behavior. Add a P1 case only for a
+distinct critical risk.
 
 ## 2) Test Layout
 
@@ -281,7 +284,7 @@ variant. Review discovery output whenever the selection changes.
 | Frontend Home and Projects | Yes | Zero/one/many-project Home states, subject-scoped and refreshed server ranking, stable My work groups, stale stored selection cleanup, bounded client search, create/open/clear behavior, delayed-create route/logout races, latest-wins project-list reads, loading/retry semantics, populated reflow at 320/390/640/760/900/1280/1440/1920, status containment, and canonical project links | `frontend/e2e/home-workspace.spec.js` uses deterministic workspace/project fixtures from `frontend/e2e/support/workspace.js`; `frontend/e2e/workflow-navigation.spec.js` preserves URL and browser-history authority |
 | Frontend Review Inbox | Yes | Server-ranked ordering, exact project/stage/snapshot deduplication, distinct-snapshot preservation, actionable versus informational/completed views, stage/status filters without refetch, canonical rendered Use Cases/Requirements/Test Cases destinations, cold and cached loading/error/retry states, invalid-filter normalization, empty and filtered-empty states, route and dynamic-action focus, full keyboard order, long-name containment and reflow at 390/639/640/899/900/1280/1920, and removal after a durable Use Cases decision refreshes the shared summary | `frontend/e2e/review-inbox.spec.js` uses bounded synthetic workspace and Use Cases review fixtures; `frontend/e2e/workflow-navigation.spec.js` preserves global navigation and route authority |
 | Frontend Runs and Reports indexes | Yes | Bounded workspace-summary projections, local search/status/environment/type/format filters without refetch or mutation, exact durable run status/count/timestamp rendering, non-color approved/draft/stale report status and evidence identity, canonical project Automation/Reports links, source-empty and filtered-empty states, cold loading/error/retry behavior, predictable route/filter/retry focus, and long-content containment from 320px through 1920px | `frontend/e2e/runs-reports-index.spec.js` uses deterministic workspace activity fixtures; `frontend/e2e/workflow-navigation.spec.js` preserves global destination, URL, and browser-history authority |
-| Home-first UX and accessibility release gate | Yes | Zero/one/many-project route truth, stale-state isolation, exact action routing, review durability, mixed/empty/inconsistent Automation previews, selected candidate IDs, Home/Overview/Use Cases/contextual task/Automation/Reports reflow at 320/390/640/760/900/1280/1440/1920, global skip link, route and history focus, compact disclosure restoration, persistent polite status, assertive errors, busy states, and WCAG A/AA Axe scans at 390/1440 | `npm run test:e2e:home-first` retains the full mocked regression suite; required CI runs only its `@p1` subset via `npm run test:e2e:p1`. `frontend/e2e/accessibility-navigation.spec.js` and `frontend/e2e/support/accessibility.js` scan empty/populated Home, Overview, Use Cases, and Automation with no Axe exclusions and fail on serious/critical violations. Manual VoiceOver + Chrome steps and results live in `docs/home-first-accessibility-smoke.md`; this evidence is not WCAG certification. |
+| Home-first UX and accessibility release gate | Yes | Zero/one/many-project route truth, stale-state isolation, exact action routing, review durability, mixed/empty/inconsistent Automation previews, selected candidate IDs, Home/Overview/Use Cases/contextual task/Automation/Reports reflow at 320/390/640/760/900/1280/1440/1920, global skip link, route and history focus, compact disclosure restoration, persistent polite status, assertive errors, busy states, and WCAG A/AA Axe scans at 390/1440 | `npm run test:e2e:home-first` runs the broader Home-first suite. The default CI profile runs its verified `@p1` subset. `frontend/e2e/accessibility-navigation.spec.js` and `frontend/e2e/support/accessibility.js` scan empty/populated Home, Overview, Use Cases, and Automation with no Axe exclusions and fail on serious/critical violations. Manual VoiceOver + Chrome steps and results live in `docs/home-first-accessibility-smoke.md`; this evidence is not WCAG certification. |
 | Backend integration-style | Yes | FastAPI endpoints, JIRA/Azure DevOps import/sync routes, audit hooks, billing access | Uses `TestClient` and patched dependencies |
 | Integration observability | Yes | JIRA/Azure DevOps provider metrics, duration summaries, and safe structured logs | `backend/tests/test_integration_observability.py`, adapter tests, and `backend/tests/test_observability_metrics.py` |
 | Backend lint | Yes | Python syntax/import safety baseline | `python -m ruff check backend scripts` |

@@ -26,7 +26,7 @@ const decision =
 	'Quantity now accepts whole numbers from 1 to 6 inclusive; 7 and above are rejected. The error reads "Enter a whole number from 1 to 6". Clear note behavior is unchanged.';
 const corrected = (text) => text.replace(/\b8\b/g, "6").replace(/\b9\b/g, "7");
 
-test.describe("Live shared corrections", () => {
+test.describe("Live shared corrections", { tag: "@live" }, () => {
 	test.describe.configure({ retries: 0, timeout: 20 * 60 * 1000 });
 	test.skip(process.env.E2E_LIVE !== "1", "Requires the configured live Gemini provider and Firestore; no model mocks.");
 	test("requirements, planners and generated tests share an accepted source correction", async ({ page }, testInfo) => {

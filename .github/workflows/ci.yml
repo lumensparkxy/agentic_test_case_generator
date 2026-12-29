@@ -82,6 +82,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Check offline P1 browser selection
+        working-directory: frontend
+        run: npm run check:e2e:p1
+
       - name: Lint frontend
         working-directory: frontend
         run: npm run lint
@@ -105,7 +109,7 @@ jobs:
           VITE_PID=$!
           trap 'kill $VITE_PID' EXIT
           node -e "const http=require('http');let attempts=0;const check=()=>http.get('http://127.0.0.1:5173',res=>{res.resume();process.exit(0)}).on('error',()=>{if(++attempts>60)process.exit(1);setTimeout(check,1000)});check();"
-          E2E_BASE_URL=http://127.0.0.1:5173 npm run test:e2e:p1
+          E2E_BASE_URL=http://127.0.0.1:5173 npm run test:e2e:p1:cases
 
       - name: Verify the opt-in project workspaces
         working-directory: frontend
