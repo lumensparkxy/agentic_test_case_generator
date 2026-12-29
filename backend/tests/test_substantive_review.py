@@ -17,6 +17,8 @@ from app.agents.substantive_review import (
 from app.contracts.guidance import GuidanceManifest, MemoryGuidance, SkillGuidance
 from app.models import Requirement, TestCase
 from app.services.guidance_service import guidance_scope
+from app.services.suite_quality import reviewed_case_content_hash
+from app.services.test_case_quality import case_source_hash
 
 
 def fixture(*, retry=True):
@@ -340,6 +342,7 @@ class SubstantiveReviewTests(unittest.TestCase):
         from app.contracts.quality_feedback import ExecutionPrerequisite
 
         case.execution_prerequisites = [ExecutionPrerequisite(name="bookingAccount", kind="credential", description="Provision the booking account")]
+        case.steps[0].test_data = "  Café–01\t "
         data, digest, _ = review_input([case], [req], None)
         output["input_hash"] = digest
         blocker = {"test_case_id": case.id, "prerequisite_name": "bookingAccount"}
@@ -352,7 +355,8 @@ class SubstantiveReviewTests(unittest.TestCase):
         }
         for findings in ([], [gap]):
             output["case_grounding"][0]["prerequisites"] = findings
-            assessment = validate_assessment(json.dumps(output), data, digest)
+            with patch("app.agents.substantive_review._call_critic", return_value=json.dumps(output)):
+                assessment = assess_delivered_suite([case], [req], None, settings=object())
             self.assertEqual(assessment["status"], "incomplete")
             self.assertEqual(assessment["design_status"], "assessed_complete")
             self.assertEqual(assessment["execution_status"], "blocked")
@@ -361,7 +365,7 @@ class SubstantiveReviewTests(unittest.TestCase):
                 {
                     "test_cases": [case],
                     "approved": True,
-                    "review": {"approved": True},
+                    "review": {"approved": True, "score": 100, "threshold": 90},
                     "workflow_diagnostics": {"status": "completed"},
                     "generation_evidence": {},
                     "coverage_metrics": {},
@@ -370,6 +374,11 @@ class SubstantiveReviewTests(unittest.TestCase):
             )
             self.assertFalse(result["approved"])
             self.assertEqual(result["generation_tasks"], [])
+            self.assertEqual(
+                result["generation_evidence"]["design_precheck"],
+                {"passed": True, "case_content_hash": reviewed_case_content_hash([case]), "assessment_input_hash": digest},
+            )
+            self.assertEqual(case.steps[0].test_data, "  Café–01\t ")
         output["case_grounding"][0]["prerequisites"] = [{**gap, "execution_prerequisite_name": "invented"}]
         with self.assertRaisesRegex(ValueError, "declared missing prerequisite"):
             validate_assessment(json.dumps(output), data, digest)
@@ -420,20 +429,52 @@ class SubstantiveReviewTests(unittest.TestCase):
         self.assertEqual(result["test_cases"], [case])
 
     def test_complete_assessment_does_not_override_other_rejection(self):
-        _, case, data, digest, output = fixture(retry=False)
+        req, case, _, digest, output = fixture(retry=False)
         output["obligations"] = output["obligations"][:1]
-        assessment = validate_assessment(json.dumps(output), data, digest)
+        with patch("app.agents.substantive_review._call_critic", return_value=json.dumps(output)):
+            assessment = assess_delivered_suite([case], [req], None, settings=object())
         self.assertEqual(assessment["status"], "assessed_complete")
         response = {
             "test_cases": [case],
             "generation_tasks": [],
             "approved": False,
-            "review": {"approved": False},
+            "review": {"approved": False, "score": 87, "threshold": 90},
             "workflow_diagnostics": {},
-            "generation_evidence": {},
+            "generation_evidence": {"design_precheck": {"passed": True, "case_content_hash": "a" * 64, "assessment_input_hash": "b" * 64}},
             "coverage_metrics": {},
         }
-        self.assertFalse(apply_assessment(response, assessment)["approved"])
+        result = apply_assessment(response, assessment)
+        self.assertFalse(result["approved"])
+        self.assertEqual(
+            result["generation_evidence"]["design_precheck"],
+            {"passed": False, "case_content_hash": reviewed_case_content_hash([case]), "assessment_input_hash": digest},
+        )
+
+    def test_assessment_cannot_bind_to_changed_literal_case_content(self):
+        req, case, _, _, output = fixture(retry=False)
+        case.steps[0].test_data = "  Order–01  "
+        _, output["input_hash"], _ = review_input([case], [req], None)
+        with patch("app.agents.substantive_review._call_critic", return_value=json.dumps(output)):
+            assessment = assess_delivered_suite([case], [req], None, settings=object())
+        self.assertEqual(assessment["design_status"], "assessed_complete")
+        self.assertEqual(assessment["reviewed_case_content_hash"], reviewed_case_content_hash([case]))
+        self.assertEqual(
+            assessment["reviewed_source_binding"],
+            {"requirement_hashes": {req.id: case_source_hash(req.model_dump(mode="json"))}, "context": "absent"},
+        )
+        changed = case.model_copy(deep=True)
+        changed.steps[0].test_data = "Order–01"
+        result = apply_assessment(
+            {
+                "test_cases": [changed],
+                "approved": True,
+                "review": {"approved": True, "score": 100, "threshold": 90},
+                "generation_evidence": {},
+                "coverage_metrics": {},
+            },
+            assessment,
+        )
+        self.assertNotIn("design_precheck", result["generation_evidence"])
 
     def test_stale_or_fabricated_or_missing_citations_fail_closed(self):
         _, _, data, digest, output = fixture()
@@ -509,7 +550,14 @@ class SubstantiveReviewTests(unittest.TestCase):
         retry_case["id"] = "TC-LOST"
         retry_case["steps"][0]["action"] = "Retry the pending submission then refresh"
         data["test_cases"].append(retry_case)
-        self.assertEqual(known_regression_findings(data), ([], []))
+        for combined in (
+            case.steps[0].expected,
+            "The same recorded booking ID is listed exactly once and is Confirmed.",
+        ):
+            with self.subTest(combined=combined):
+                for row in data["test_cases"]:
+                    row["steps"][0]["expected"] = combined
+                self.assertEqual(known_regression_findings(data), ([], []))
         data["test_cases"][0]["steps"][0]["expected"] = "Exactly one booking remains"
         missing = known_regression_findings(data)[0]
         self.assertEqual(len(missing), 1)
@@ -518,6 +566,115 @@ class SubstantiveReviewTests(unittest.TestCase):
         refresh_case["id"] = "REFRESH-ONLY"
         refresh_case["steps"][0]["action"] = "Refresh My bookings"
         data["test_cases"].append(refresh_case)
+        self.assertEqual(len(known_regression_findings(data)[0]), 1)
+
+    def test_separate_durable_readbacks_can_close_a_single_triggering_case(self):
+        requirement, case, _, _, _ = fixture(retry=False)
+        count = {"action": "Count the saved bookings for this submission", "expected": "Exactly one saved booking remains."}
+        integer_count = {**count, "expected": "The saved booking count is 1, not 2."}
+        locator_count = {**count, "expected": 'Assert that css "#bookings tr" count should be 1.'}
+        identity = {"action": "Compare the displayed booking ID with the original", "expected": "The displayed ID matches the original recorded ID."}
+        unchanged_id = {**identity, "expected": "The saved booking ID remains unchanged from the original recorded ID."}
+        for checks in ([count, identity], [identity, count], [integer_count, identity], [locator_count, identity], [count, unchanged_id]):
+            with self.subTest(checks=checks):
+                steps = [
+                    {"action": 'Double-click the "Book" button', "expected": "The confirmation shows the original booking ID."},
+                    {"action": "Refresh My bookings", "expected": "The saved list is visible."},
+                    *checks,
+                ]
+                delivered = TestCase.model_validate({**case.model_dump(), "steps": [{"step": i, **step} for i, step in enumerate(steps, 1)]})
+                data, digest, _ = review_input([delivered], [requirement], None)
+                output = {
+                    "input_hash": digest,
+                    "obligations": [
+                        {
+                            "requirement_id": requirement.id,
+                            "source_field": "text",
+                            "obligation": "Durable double-click identity and count",
+                            "status": "covered",
+                            "reason": "Both durable outcomes are checked after the same refresh.",
+                            "evidence": [{"test_case_id": case.id, "step": i} for i in range(1, 5)],
+                        }
+                    ],
+                    "case_grounding": [{"test_case_id": case.id, "reason": "Manual setup is supplied.", "prerequisites": []}],
+                }
+                assessed = validate_assessment(json.dumps(output), data, digest)
+                self.assertEqual(assessed["model_status"], "assessed_complete")
+                self.assertEqual(assessed["design_status"], "assessed_complete")
+                self.assertEqual(len(assessed["obligations"]), 1)
+                self.assertEqual([item["expected"] for item in assessed["obligations"][0]["evidence"]], [step["expected"] for step in steps])
+
+    def test_retry_readbacks_cannot_cross_submissions_or_use_transient_assertions(self):
+        from app.agents.substantive_review import known_regression_findings
+
+        _, _, data, _, _ = fixture(retry=False)
+        trigger = {"action": 'Double-click "Book"', "expected": ""}
+        refresh = {"action": "Reload My bookings", "expected": ""}
+        count = {"action": "Count saved bookings", "expected": "Exactly one booking remains."}
+        identity = {"action": "Compare the displayed booking ID", "expected": "The saved booking has the same recorded ID."}
+        non_exact_counts = {
+            "negated count": "There is not exactly one saved booking row for the submitted reservation.",
+            "negated outcome": "Exactly one saved booking does not remain.",
+            "negated single count": "There isn't a single saved booking.",
+            "no duplicate upper bound": "No duplicate booking row is listed for the submitted reservation.",
+            "decimal count": "The saved booking count is 1.5.",
+            "decimal locator count": 'css "#bookings tr" count should be 1.5.',
+            "locator count alternative": 'css "#bookings tr" count should be 1 or 2.',
+            "prose count alternative": "The saved booking count is 1 or 2.",
+        }
+        non_equal_identifiers = {
+            "identity capture only": "The original ID is recorded.",
+            "negated ID comparison": "The booking ID does not equal the original recorded ID.",
+            "no longer equal": "The saved booking ID no longer matches the original recorded booking ID.",
+            "optional match": "The saved booking ID may match the original recorded booking ID.",
+            "alternate ID": "The saved booking ID matches the original recorded booking ID or a new ID.",
+            "request log ID only": "The original booking ID remains visible in the request log.",
+        }
+        invalid = {
+            **{name: [trigger, refresh, {**count, "expected": expected}, identity] for name, expected in non_exact_counts.items()},
+            **{name: [trigger, refresh, count, {**identity, "expected": expected}] for name, expected in non_equal_identifiers.items()},
+            "count before reload": [trigger, count, refresh, identity],
+            "reload before trigger": [{"action": 'Reload My bookings then double-click "Book"', "expected": "Exactly one booking with the same ID remains."}],
+            "mentioned reload": [trigger, {"action": "Read the refresh timestamp", "expected": ""}, count, identity],
+            "mentioned trigger": [{"action": "Inspect the double-click result", "expected": ""}, refresh, count, identity],
+            "new submission": [trigger, refresh, count, {"action": 'Click "Book"', "expected": ""}, identity],
+            "new submission in a compound action": [
+                trigger,
+                refresh,
+                count,
+                {"action": 'Inspect My bookings, click exact button "Book"', "expected": ""},
+                identity,
+            ],
+            "new retry": [trigger, refresh, count, {"action": "Retry pending booking", "expected": ""}, identity],
+            "new double-click": [trigger, refresh, count, trigger, identity],
+            "transient count": [trigger, refresh, {**count, "expected": "Exactly one booking confirmation is displayed."}, identity],
+            "unrelated count": [trigger, refresh, {**count, "expected": "Only one page is displayed for the booking."}, identity],
+            "combined transient count": [
+                trigger,
+                {**refresh, "expected": "The saved booking has the same recorded ID and exactly one confirmation is displayed."},
+            ],
+            "separate status is not identity comparison": [
+                trigger,
+                refresh,
+                count,
+                {**identity, "expected": "The original ID is recorded. Its status remains Confirmed."},
+            ],
+            "count outcome is not identity comparison": [
+                trigger,
+                {**refresh, "expected": "Exactly one durable booking remains. The original ID is recorded."},
+            ],
+            "quoted refresh label": [
+                {"action": 'Double-click exact button "Book then refresh"', "expected": "Exactly one booking with the same ID remains."},
+            ],
+        }
+        for name, steps in invalid.items():
+            with self.subTest(name=name):
+                data["test_cases"][0]["steps"] = [{"step": i, **step} for i, step in enumerate(steps, 1)]
+                self.assertEqual(len(known_regression_findings(data)[0]), 1)
+
+        original = data["test_cases"][0]
+        original["steps"] = [{"step": i, **step} for i, step in enumerate([trigger, refresh, count], 1)]
+        data["test_cases"].append({**original, "id": "TC-ID-ONLY", "steps": [{"step": i, **step} for i, step in enumerate([trigger, refresh, identity], 1)]})
         self.assertEqual(len(known_regression_findings(data)[0]), 1)
 
     def test_regression_guard_respects_selected_scope_and_supplied_mechanisms(self):

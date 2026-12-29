@@ -80,6 +80,8 @@ QUOTED_FILL_ACTION = re.compile(
     rf"""|(?:the\s+)?(?P<label>{QUOTED_FILL_LITERAL}|[^"'\r\n]+?)(?:\s+field)?)\.?""",
     re.IGNORECASE,
 )
+LEAVE_FIELD_INTENT = re.compile(r"^(?:please\s+)?leave\b", re.IGNORECASE)
+LEAVE_BLANK_ACTION = re.compile(rf"leave\s+(?:field\s+)?(?P<label>{QUOTED_FILL_LITERAL})\s+(?:blank|empty)\.?", re.IGNORECASE)
 STEP_DATA_FILL_INTENT = re.compile(r"\b(?:enter|fill|type|input)\s+(?:step\s+data|browser\s+sample)\b", re.IGNORECASE)
 STEP_DATA_FILL_ACTION = re.compile(rf"(?:enter|fill|type|input)\s+step\s+data\s+into\s+field\s+(?P<label>{QUOTED_FILL_LITERAL})\.?", re.IGNORECASE)
 STEP_DATA_ASSERTION = re.compile(
@@ -318,9 +320,10 @@ def run_execution(
     target_base_url: str | None = None,
     source_app_url: str | None = None,
     settings: ExecutionSettings | None = None,
+    verified_preview: ExecutionPreviewResponse | None = None,
 ) -> ExecutionRunResponse:
     settings = settings or get_execution_settings()
-    preview = preview_execution(test_cases, target_base_url=target_base_url, source_app_url=source_app_url, settings=settings)
+    preview = verified_preview or preview_execution(test_cases, target_base_url=target_base_url, source_app_url=source_app_url, settings=settings)
     run_id = f"exec_{uuid4().hex[:12]}"
 
     if not settings.enabled:
@@ -339,10 +342,14 @@ def run_execution(
         )
 
     selected_ids = {str(case_id) for case_id in selected_test_case_ids if str(case_id).strip()}
-    executable_candidates = [
-        candidate for candidate in preview.executable if not selected_ids or candidate.source_test_case_id in selected_ids or candidate.id in selected_ids
-    ]
-    selected_non_executable = _selected_non_executable(preview, selected_ids)
+    if verified_preview is not None:
+        executable_candidates = [candidate for candidate in preview.executable if candidate.id in selected_ids]
+        selected_non_executable = []
+    else:
+        executable_candidates = [
+            candidate for candidate in preview.executable if not selected_ids or candidate.source_test_case_id in selected_ids or candidate.id in selected_ids
+        ]
+        selected_non_executable = _selected_non_executable(preview, selected_ids)
     run_root = settings.artifact_root / run_id
     specs_dir = run_root / "specs"
     ir_dir = run_root / "ir"
@@ -618,8 +625,11 @@ def _convert_step(step: TestStep, *, base_url: str) -> tuple[list[_ConvertedStep
     exact_radio = EXACT_RADIO_ACTION.fullmatch(raw_action)
     exact_checkbox = EXACT_CHECKBOX_ACTION.fullmatch(raw_action)
     quoted_fill = QUOTED_FILL_ACTION.fullmatch(raw_action)
+    leave_blank = LEAVE_BLANK_ACTION.fullmatch(raw_action)
     # A supported assertion's quoted locator and value are data, not operations.
-    action_is_literal = data_action or action_value or exact_click or exact_select or exact_radio or exact_checkbox or _is_literal_assertion(action_assertion)
+    action_is_literal = (
+        data_action or action_value or exact_click or exact_select or exact_radio or exact_checkbox or leave_blank or _is_literal_assertion(action_assertion)
+    )
     expected_is_literal = data_expectation or expected_value or _is_literal_assertion(expected_assertion)
     domain_action = "" if action_is_literal else step.action
     if quoted_fill or data_fill:
@@ -633,6 +643,14 @@ def _convert_step(step: TestStep, *, base_url: str) -> tuple[list[_ConvertedStep
             "unsupported_field_value_assertion",
             'Use field "Employee name" value should equal "Alex" with an exact label and value, or keep the check manual.',
         )
+
+    if LEAVE_FIELD_INTENT.match(action):
+        label = _assertion_literal(leave_blank["label"]) if leave_blank else ""
+        empty_value = _ConvertedStep("assert_value_equals", f'field "{_escape_step_text(label)}" value should equal ""')
+        if not label.strip() or expected_value != empty_value:
+            return [], _unmapped_step(step, action, is_expected=False)
+        # Leaving an input untouched is an observation, with no fill or clear.
+        return [empty_value], None
 
     if action_value:
         converted.append(action_value)

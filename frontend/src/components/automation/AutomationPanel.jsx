@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { formatExecutionCaseStatus, formatExecutionRunSummary, getAutomationEvidenceStatus } from "./automationEvidence";
 import { RunnerIssues } from "./ExecutionIssues";
+import RouteLink from "../../app/RouteLink";
+import ExecutionReport from "../export/ExecutionReport";
+import ExecutionSetupSummary from "../generation/ExecutionSetupSummary";
 import { TableScroll, Table, List, ListItem } from "../ui/collections";
 import { Checkbox, Field, Input, Button, Link } from "../ui/controls";
 import { Surface, Alert, Disclosure } from "../ui/surfaces";
@@ -148,7 +151,7 @@ const renderUnsupportedList = (candidates, emptyMessage = "No unsupported cases 
 	);
 };
 
-const renderRunResults = (runResult) => {
+const renderRunResults = (runResult, showSuite) => {
 	if (!runResult) {
 		return null;
 	}
@@ -171,6 +174,11 @@ const renderRunResults = (runResult) => {
 					{runResult.status}
 				</span>
 			</div>
+			{showSuite && (
+				<p className="helper-text">
+					Source suite snapshot <code>{runResult.source_snapshot_id}</code>
+				</p>
+			)}
 			<div className={`workflow-result-notice ${runResult.status === "passed" ? "success" : "warning"}`} role="status">
 				<p>{resultMessage}</p>
 			</div>
@@ -224,6 +232,9 @@ const renderRunResults = (runResult) => {
 };
 
 export default function AutomationPanel({
+	projectId,
+	declaredSetup,
+	navigate,
 	guidance,
 	sourceGuidance,
 	testCases,
@@ -235,6 +246,8 @@ export default function AutomationPanel({
 	selectedExecutionCandidateIds,
 	setSelectedExecutionCandidateIds,
 	executionRunResult,
+	savedRunReport,
+	previousSuiteRunPath,
 	executionRecovery,
 	executionNeedsResolution,
 	checkExecutionRecovery,
@@ -249,6 +262,7 @@ export default function AutomationPanel({
 	authActionDisabled,
 	previewExecution,
 	runApprovedExecution,
+	runAfterCandidates,
 	goPrev,
 	goNext,
 }) {
@@ -261,7 +275,18 @@ export default function AutomationPanel({
 			setIsCheckingRecovery(false);
 		}
 	};
-	const evidence = getAutomationEvidenceStatus(executionPreview, executionRunResult, { stale: executionStale });
+	const suiteRun = savedRunReport ? savedRunReport.executionRunResult : executionRunResult;
+	const inlineRun =
+		!savedRunReport ||
+		(suiteRun && executionRunResult?.run_id === suiteRun.run_id && executionRunResult.source_snapshot_id === suiteRun.source_snapshot_id)
+			? executionRunResult
+			: null;
+	const evidenceRun = inlineRun || (!executionPreview?.hasPreview ? suiteRun : null);
+	const evidence = getAutomationEvidenceStatus(executionPreview, evidenceRun, { stale: executionStale });
+	const evidenceLabel =
+		savedRunReport && evidenceRun && !Array.isArray(evidenceRun.results) && !executionStale
+			? "Run recorded for this suite"
+			: evidence.label;
 	const previewSummary = executionPreview?.summary || {};
 	const executableCandidates = executionPreview?.executable || [];
 	const actualCandidateIds = new Set(executableCandidates.map((candidate) => candidate.id));
@@ -271,62 +296,19 @@ export default function AutomationPanel({
 		!testCases.length || isPreviewingExecution || isRunningExecution || executionNeedsResolution || authActionDisabled;
 	const runDisabled = previewDisabled || !previewIsActionable || !executionEligibility?.ready || selectedExecutableCount === 0;
 	const inputsDisabled = isPreviewingExecution || isRunningExecution || executionNeedsResolution || authActionDisabled;
+	const runReadinessMessage =
+		executionEligibility?.ready && executableCandidates.length > 0 && selectedExecutableCount === 0
+			? "Select eligible candidates in Execution Preview to enable Run."
+			: executionEligibility?.message || "Execution readiness is unavailable.";
+	const placeRunAfterCandidates = runAfterCandidates && previewIsActionable;
+	const runAction = (
+		<Button onClick={runApprovedExecution} disabled={runDisabled}>
+			{isRunningExecution ? "Running..." : `Run ${selectedExecutableCount} Candidate${selectedExecutableCount === 1 ? "" : "s"}`}
+		</Button>
+	);
 
-	return (
-		<Surface as="section" className="panel" aria-busy={isPreviewingExecution || isRunningExecution || undefined}>
-			<h2 className="panel-title">Execution setup</h2>
-			<p className="helper-text">
-				Automation is optional. You can review and export manual test cases without generating or running scripts.
-			</p>
-			<div className="workflow-result-notice" role="region" aria-label="Automation evidence">
-				<strong>{evidence.label}</strong>
-				{executionRunResult?.run_id ? (
-					<p>Run {executionRunResult.run_id}. Completion and pass/fail are separate from preview validation.</p>
-				) : (
-					<p>A preview validates candidate specifications; it does not execute the application.</p>
-				)}
-				<p>{executionEligibility?.message || "Execution readiness is unavailable."}</p>
-				{!effectiveTarget && executionPreview?.readiness?.target_source === "configured_default" && (
-					<p>Using the explicitly configured backend target: {executionPreview.readiness.target_base_url}</p>
-				)}
-			</div>
-			{guidance}
-			<Disclosure className="guidance-summary">
-				<summary>Source test-case guidance</summary>
-				<p>Execution preview uses validated test specifications. It does not run an AI generation skill.</p>
-				{sourceGuidance}
-			</Disclosure>
-			<p className="panel-description">Review executable candidates and run approved browser cases through Playwright.</p>
-			<div className="panel-form two-cols">
-				<Field className="form-group">
-					<label htmlFor="automation-target-environment">Target environment</label>
-					<Input
-						id="automation-target-environment"
-						value={executionTargetEnvironment}
-						onChange={(event) => setExecutionTargetEnvironment(event.target.value)}
-						placeholder="staging, dev, customer-a"
-						disabled={inputsDisabled}
-					/>
-				</Field>
-				<Field className="form-group">
-					<label htmlFor="automation-target-base-url">Target base URL</label>
-					<Input
-						id="automation-target-base-url"
-						value={executionTargetBaseUrl}
-						onChange={(event) => setExecutionTargetBaseUrl(event.target.value)}
-						placeholder="Use backend default"
-						disabled={inputsDisabled}
-					/>
-				</Field>
-				<div className="feedback-actions">
-					<Button className="secondary" onClick={() => previewExecution()} disabled={previewDisabled}>
-						{isPreviewingExecution ? "Previewing..." : "Preview Execution"}
-					</Button>
-					<Button onClick={runApprovedExecution} disabled={runDisabled}>
-						{isRunningExecution ? "Running..." : `Run ${selectedExecutableCount} Candidate${selectedExecutableCount === 1 ? "" : "s"}`}
-					</Button>
-				</div>
-			</div>
+	const executionFeedback = (
+		<>
 			{executionError ? (
 				<Alert as="div" tone="warning" className="workflow-result-notice warning" role="alert">
 					<p>{executionError}</p>
@@ -368,6 +350,64 @@ export default function AutomationPanel({
 					)}
 				</div>
 			)}
+		</>
+	);
+
+	return (
+		<Surface as="section" className="panel" aria-busy={isPreviewingExecution || isRunningExecution || undefined}>
+			<h2 className="panel-title">Execution setup</h2>
+			<p className="helper-text">
+				Automation is optional. You can review and export manual test cases without generating or running scripts.
+			</p>
+			{declaredSetup && <ExecutionSetupSummary declaredSetup={declaredSetup} projectId={projectId} navigate={navigate} />}
+			<div className="workflow-result-notice" role="region" aria-label="Automation evidence">
+				<strong>{evidenceLabel}</strong>
+				{evidenceRun?.run_id ? (
+					<p>Run {evidenceRun.run_id}. Completion and pass/fail are separate from preview validation.</p>
+				) : (
+					<p>A preview validates candidate specifications; it does not execute the application.</p>
+				)}
+				<p>{runReadinessMessage}</p>
+				{!effectiveTarget && executionPreview?.readiness?.target_source === "configured_default" && (
+					<p>Using the explicitly configured backend target: {executionPreview.readiness.target_base_url}</p>
+				)}
+			</div>
+			{guidance}
+			<Disclosure className="guidance-summary">
+				<summary>Source test-case guidance</summary>
+				<p>Execution preview uses validated test specifications. It does not run an AI generation skill.</p>
+				{sourceGuidance}
+			</Disclosure>
+			<p className="panel-description">Review executable candidates and run approved browser cases through Playwright.</p>
+			<div className="panel-form two-cols">
+				<Field className="form-group">
+					<label htmlFor="automation-target-environment">Target environment</label>
+					<Input
+						id="automation-target-environment"
+						value={executionTargetEnvironment}
+						onChange={(event) => setExecutionTargetEnvironment(event.target.value)}
+						placeholder="staging, dev, customer-a"
+						disabled={inputsDisabled}
+					/>
+				</Field>
+				<Field className="form-group">
+					<label htmlFor="automation-target-base-url">Target base URL</label>
+					<Input
+						id="automation-target-base-url"
+						value={executionTargetBaseUrl}
+						onChange={(event) => setExecutionTargetBaseUrl(event.target.value)}
+						placeholder="Use backend default"
+						disabled={inputsDisabled}
+					/>
+				</Field>
+				<div className="feedback-actions">
+					<Button className="secondary" onClick={() => previewExecution()} disabled={previewDisabled}>
+						{isPreviewingExecution ? "Previewing..." : "Preview Execution"}
+					</Button>
+					{!placeRunAfterCandidates && runAction}
+				</div>
+			</div>
+			{!placeRunAfterCandidates && executionFeedback}
 
 			{executionPreview ? (
 				<div className="generate-results-workspace">
@@ -391,7 +431,7 @@ export default function AutomationPanel({
 						</Alert>
 					)}
 
-					<Surface as="div" className="result-section">
+					<Surface className="result-section" aria-label="Executable candidates">
 						<h3>Executable</h3>
 						{renderCandidateTable({
 							candidates: executableCandidates,
@@ -399,6 +439,8 @@ export default function AutomationPanel({
 							setSelectedCandidateIds: setSelectedExecutionCandidateIds,
 							selectionDisabled: !previewIsActionable || isPreviewingExecution || isRunningExecution || authActionDisabled,
 						})}
+						{placeRunAfterCandidates && <div className="feedback-actions">{runAction}</div>}
+						{placeRunAfterCandidates && executionFeedback}
 					</Surface>
 
 					<Surface as="div" className="result-section">
@@ -435,7 +477,18 @@ export default function AutomationPanel({
 				</Surface>
 			)}
 
-			{renderRunResults(executionRunResult)}
+			{savedRunReport && !inlineRun ? (
+				<ExecutionReport {...savedRunReport} navigate={navigate} />
+			) : (
+				renderRunResults(inlineRun, Boolean(savedRunReport))
+			)}
+			{previousSuiteRunPath && (
+				<p className="helper-text">
+					<RouteLink to={previousSuiteRunPath} navigate={navigate}>
+						Open saved run for a previous suite
+					</RouteLink>
+				</p>
+			)}
 
 			<div className="panel-nav">
 				<Button onClick={goPrev} className="secondary">

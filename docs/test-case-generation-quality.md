@@ -124,6 +124,11 @@ actions, expectations, and traceability and appear as **Manual**. **Improve
 tests** shows the reasons recorded for the latest generation or refinement.
 External outcomes, such as checks in a separate audit store, remain manual.
 
+A declared `Browser result` can check the exact submitted value after reopening
+the same page. The readback still binds to the named submit button, field and
+result locator. Reopening clears earlier form input evidence.
+An assertion of a declared rejection clears that submission binding.
+
 Business approval and execution are separate. Review the delivered cases, then
 preview eligible cases against the chosen environment before running them.
 
@@ -195,6 +200,18 @@ The separate structured-data/guidance rollout work in issue #280 remains held.
 
 ## Substantive business coverage
 
+When specialist analysis omits a requirement or section, the fallback derives
+file type and size constraints from the upload clause. A list of supported
+formats is exclusive only when the source says so. Workflow findings require
+a transition or a condition on a state. Transition order follows the source,
+and an unspecified prior state or guard stays unknown. The saved plan keeps
+the exact approved requirement text.
+
+Fallback analysis and default scenario planning look for explicit file transfer,
+outbound delivery, or external exchange before suggesting integration coverage.
+The analysis keeps named dependencies supplied by the specialist. The fallback
+leaves service names unspecified and focuses on the observable result.
+
 Generation and refinement assess the exact hydrated, delivered cases independently
 of the generation score. `substantive_assessment` records the input hash, rubric,
 source obligations, exact source quotations and step citations, and required or
@@ -205,11 +222,14 @@ Requirement/scenario reference ratios remain separate from behavioral coverage.
 requirements, context and actual run guidance. It does not establish execution,
 human acceptance or exhaustive correctness. Citation validation binds a judgment
 to its evidence; it cannot prove that a model enumerated every semantic obligation.
-Measured retry false positives also have deterministic guards: duplicate-submission
-requirements with refresh need explicit durable count and same-ID checks in the
-triggering case, and unprovided idempotency/debounce or response-loss mechanisms
-are prerequisites. These guards can reject a model pass and still run when the
-model review is unavailable; `model_status` keeps that distinction inspectable.
+The deterministic retry guard requires explicit durable count and same-ID checks
+in the triggering case when the source requires a refresh. Either check may
+occupy its own observation step after the same refresh. Another submission or
+refresh starts a new readback, so the prior
+observations cannot complete it. Unprovided idempotency, debounce, or response-loss
+mechanisms remain prerequisites. These guards can reject a model pass and still
+run when the model review is unavailable. `model_status` keeps that distinction
+inspectable.
 They are conservative checks of explicit wording, not general semantic proof.
 Current requirements outrank conflicting context/memory; curated methods are not
 product facts. Valid boundaries and each stated invalid example must be assessed

@@ -35,7 +35,12 @@ from ..utils.excel_parser import parse_excel_to_text
 
 from ..contracts.requirement_imports import RequirementImportPreview
 from ..services.requirement_import_service import require_review_client
-from ..services.requirement_import_publication import ExtractionPublicationUnconfirmed, ProjectRequirementExtraction
+from ..services.requirement_import_publication import (
+    ExtractionPublicationUnconfirmed,
+    ProjectRequirementExtraction,
+    run_extraction_call,
+    stop_extraction_admission,
+)
 from ..services.requirement_reconciliation import digest
 from ..services.requirement_source_evidence import bind_document_evidence
 
@@ -281,7 +286,9 @@ def _record_billing_consumption_safe(
 
 
 @router.post(
-    "/requirements/parse", response_model=RequirementsWorkflowResponse | RequirementImportPreview, dependencies=[Depends(generation_guidance("requirements"))]
+    "/requirements/parse",
+    response_model=RequirementsWorkflowResponse | RequirementImportPreview,
+    dependencies=[Depends(generation_guidance("requirements", bounded_extraction=True))],
 )
 async def parse_requirements(
     request: Request,
@@ -329,21 +336,30 @@ async def parse_requirements(
         billing_key=operation,
     )
 
-    workflow_run_id = start_workflow_run(
-        operation=operation,
-        actor=current_user,
-        request_id=request_id,
-        metadata={
-            "has_feedback": is_refinement_request,
-            "workflow_settings": parsed_workflow_settings.model_dump() if parsed_workflow_settings else {},
-        },
-    )
+    admission = await run_in_threadpool(extraction.admit) if project_id else None
+    if admission is not None and admission.result_import_id:
+        return await run_in_threadpool(extraction.find_preview, required=True)
+
+    try:
+        workflow_run_id = start_workflow_run(
+            operation=operation,
+            actor=current_user,
+            request_id=request_id,
+            metadata={
+                "has_feedback": is_refinement_request,
+                "workflow_settings": parsed_workflow_settings.model_dump() if parsed_workflow_settings else {},
+            },
+        )
+    except Exception:
+        await stop_extraction_admission(admission)
+        raise
 
     published = False
 
     async def publish(response, quantity, result_metadata, billing_metadata):
         nonlocal published
-        await run_in_threadpool(
+        await run_extraction_call(
+            admission,
             extraction.publish,
             response=response,
             event_type=event_type,
@@ -353,13 +369,16 @@ async def parse_requirements(
             quantity=quantity,
             result_metadata=result_metadata,
             billing_metadata=billing_metadata,
+            admission=admission,
         )
         published = True
         return await run_in_threadpool(extraction.find_preview, required=True)
 
-    def fail(error_message):
+    async def fail(error_message):
         if not published:
-            _log_failure(
+            await stop_extraction_admission(admission)
+            await run_in_threadpool(
+                _log_failure,
                 current_user=current_user,
                 request=request,
                 workflow_run_id=workflow_run_id,
@@ -374,7 +393,8 @@ async def parse_requirements(
     if is_refinement_request:
         try:
             existing_reqs = json.loads(existing_requirements)
-            workflow = await run_in_threadpool(
+            workflow = await run_extraction_call(
+                admission,
                 refine_requirements,
                 existing_reqs,
                 feedback,
@@ -442,14 +462,15 @@ async def parse_requirements(
             )
             return finish_generation(response, current_user, project_id, "requirements", feedback, request_id)
         except ExtractionPublicationUnconfirmed:
+            await stop_extraction_admission(admission)
             raise
         except HTTPException:
             if project_id:
-                fail("http_exception")
+                await fail("http_exception")
             raise
         except Exception as exc:
             logging.exception("Requirement refinement failed")
-            fail(str(exc))
+            await fail(str(exc))
             raise HTTPException(status_code=500, detail="Refinement failed") from exc
 
     # Otherwise, parse the uploaded file
@@ -479,7 +500,8 @@ async def parse_requirements(
             raw_sections.append(f"--- SOURCE: {filename} ---\n{parsed_text}")
 
         raw_text = "\n\n".join(raw_sections)
-        workflow = await run_in_threadpool(
+        workflow = await run_extraction_call(
+            admission,
             extract_requirements,
             raw_text,
             len(source_names),
@@ -560,13 +582,14 @@ async def parse_requirements(
         )
         return finish_generation(response, current_user, project_id, "requirements", feedback, request_id)
     except ExtractionPublicationUnconfirmed:
+        await stop_extraction_admission(admission)
         raise
     except HTTPException:
-        fail("http_exception")
+        await fail("http_exception")
         raise
     except Exception as exc:
         logging.exception("Requirement parsing failed")
-        fail(str(exc))
+        await fail(str(exc))
         raise HTTPException(status_code=500, detail="Requirement parsing failed") from exc
 
 

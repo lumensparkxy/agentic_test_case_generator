@@ -1,4 +1,8 @@
 import ExecutionReport from "./ExecutionReport";
+import SavedFileReport from "./SavedFileReport";
+import RouteLink from "../../app/RouteLink";
+import { buildSavedFileReportPath, getSavedFileReportId } from "../../app/savedFileReportLinks";
+import ExecutionSetupSummary from "../generation/ExecutionSetupSummary";
 import { Surface } from "../ui/surfaces";
 import { Checkbox, Textarea, Button } from "../ui/controls";
 const EXPORT_FORMATS = [
@@ -11,11 +15,20 @@ export default function ExportPanel({
 	testCases,
 	testCaseReview,
 	executionRunResult,
+	currentSuiteSnapshotId,
+	suiteQualitySummary,
+	declaredSetup,
+	reviewedDesignAvailable,
 	currentProject,
+	accountId,
+	savedFileReportLink,
 	location,
 	navigate,
 	request,
 	exportReviewApproved,
+	savedSuiteExportBlocker,
+	savedSuiteSourcesStale,
+	staleExportReviewPath,
 	exportRequiresOverride,
 	exportGateLocked,
 	draftExportOverrideRequested,
@@ -25,16 +38,35 @@ export default function ExportPanel({
 	isExporting,
 	authActionDisabled,
 	exportToFormat,
-	exportMessage,
+	exportResult,
 	exportError,
 	goPrev,
+	backToTestsPath,
 }) {
-	const runRecordId = new URLSearchParams(location.search).get("run");
+	const projectId = currentProject?.project_id;
+	if (savedFileReportLink && projectId) {
+		return (
+			<SavedFileReport
+				key={JSON.stringify([accountId, projectId, savedFileReportLink.reportId])}
+				accountId={accountId}
+				projectId={projectId}
+				reportId={savedFileReportLink.reportId}
+				location={location}
+				request={request}
+				navigate={navigate}
+			/>
+		);
+	}
+	const runIds = new URLSearchParams(location.search).getAll("run");
+	const runRecordId = runIds.length === 1 ? runIds[0] : "";
 	const exportDisabled = testCases.length === 0 || isExporting || authActionDisabled || exportGateLocked;
+	const reviewPath = savedSuiteSourcesStale ? staleExportReviewPath : savedSuiteExportBlocker ? backToTestsPath : "";
 	const executionReport = (
 		<ExecutionReport
 			currentProject={currentProject}
+			accountId={accountId}
 			executionRunResult={executionRunResult}
+			currentSuiteSnapshotId={currentSuiteSnapshotId}
 			runRecordId={runRecordId}
 			request={request}
 			location={location}
@@ -42,34 +74,77 @@ export default function ExportPanel({
 		/>
 	);
 
-	if (runRecordId) {
+	if (runIds.length > 0) {
 		return (
 			<Surface as="section" className="panel">
 				<h2 className="panel-title">Saved execution</h2>
-				{executionReport}
+				{runRecordId ? executionReport : <p role="status">This saved execution is unavailable.</p>}
 			</Surface>
 		);
 	}
+	const reportSnapshot = currentProject?.current_snapshots?.reports;
+	const latestFileReportId = getSavedFileReportId(reportSnapshot?.operation, reportSnapshot?.snapshot_id);
+	const download = exportResult?.projectId === projectId && exportResult?.accountId === accountId ? exportResult : null;
 
 	return (
 		<Surface as="section" className="panel">
 			<h2 className="panel-title">Export Test Cases</h2>
-			<p className="panel-description">Download your generated test cases as CSV, Excel, or JSON.</p>
+			{download && (
+				<div className="workflow-result-notice success" role="status">
+					<p>{download.message}</p>
+					{download.reportId && (
+						<RouteLink to={buildSavedFileReportPath(projectId, download.reportId)} navigate={navigate}>
+							Open saved report for this download
+						</RouteLink>
+					)}
+				</div>
+			)}
+			{projectId && latestFileReportId && latestFileReportId !== download?.reportId && (
+				<p>
+					<RouteLink to={buildSavedFileReportPath(projectId, latestFileReportId)} navigate={navigate}>
+						Open latest saved file report
+					</RouteLink>
+				</p>
+			)}
+			{suiteQualitySummary}
 			{testCases.length > 0 && (
-				<div className={`export-readiness-card ${exportRequiresOverride ? "locked" : exportReviewApproved ? "approved" : ""}`}>
+				<div
+					className={`export-readiness-card ${savedSuiteSourcesStale || exportRequiresOverride ? "locked" : exportReviewApproved ? "approved" : ""}`}
+				>
 					<div>
-						<strong>
-							{exportRequiresOverride ? "Export locked by review gate" : exportReviewApproved ? "Approved for export" : "Ready to export"}
-						</strong>
+						{reviewedDesignAvailable ? (
+							<h3 className="section-subtitle">Reviewed design ready to export</h3>
+						) : (
+							<strong>
+								{savedSuiteSourcesStale
+									? "Export unavailable for stale sources"
+									: exportRequiresOverride
+										? "Export locked by review gate"
+										: exportReviewApproved
+											? "Approved for export"
+											: "Ready to export"}
+							</strong>
+						)}
 						<p>
-							{exportRequiresOverride
-								? testCaseReview?.approved
-									? "The suite is incomplete or its saved approval is unavailable. Provide a reason to export this draft."
-									: testCaseReview?.summary || "No review decision is available. Provide a reason to export this draft."
-								: exportReviewApproved
-									? testCaseReview?.summary || "The latest generated test cases passed the review gate."
-									: "No review decision is available for this export."}
+							{reviewedDesignAvailable
+								? "Download the saved suite with its design assessment, source evidence, and separate browser setup status."
+								: savedSuiteSourcesStale
+									? "Refresh and review the saved suite against the current sources before exporting."
+									: savedSuiteExportBlocker
+										? `${savedSuiteExportBlocker} Provide a reason to export the current cases as a draft.`
+										: exportRequiresOverride
+											? testCaseReview?.approved
+												? "The suite is incomplete or its saved approval is unavailable. Provide a reason to export this draft."
+												: testCaseReview?.summary || "No review decision is available. Provide a reason to export this draft."
+											: exportReviewApproved
+												? testCaseReview?.summary || "The latest generated test cases passed the review gate."
+												: "No review decision is available for this export."}
 						</p>
+						{reviewPath && (
+							<RouteLink to={reviewPath} navigate={navigate}>
+								{savedSuiteSourcesStale ? "Open current review" : "Open test review"}
+							</RouteLink>
+						)}
 					</div>
 					{exportRequiresOverride && (
 						<div className="draft-export-override">
@@ -94,40 +169,37 @@ export default function ExportPanel({
 					)}
 				</div>
 			)}
-			{executionReport}
 			<div className="export-section">
-				<h3 className="section-subtitle">📥 Quick Export</h3>
-				<p className="helper-text">
-					Download test cases directly to your computer. Filenames include the project name and export date/time in UTC.
-				</p>
+				<h3 className="section-subtitle">{reviewedDesignAvailable ? "Export reviewed design" : "📥 Quick Export"}</h3>
 				{exportError && (
 					<div className="workflow-result-notice warning" role="alert">
 						<p>{exportError}</p>
-					</div>
-				)}
-				{exportMessage && (
-					<div className="workflow-result-notice success" role="status">
-						<p>{exportMessage}</p>
 					</div>
 				)}
 				<div className="export-buttons">
 					{EXPORT_FORMATS.map((item) => (
 						<Button
 							key={item.format}
+							variant="secondary"
 							className={`export-btn ${item.className}`}
 							onClick={() => exportToFormat(item.format)}
 							disabled={exportDisabled}
 						>
-							<span className="export-icon">{item.icon}</span>
-							<span className="export-label">{item.label}</span>
+							<span className="export-icon" aria-hidden="true">
+								{item.icon}
+							</span>
+							<span className="export-label">{reviewedDesignAvailable ? `Export reviewed design as ${item.label}` : item.label}</span>
 							<span className="export-desc">{item.description}</span>
 						</Button>
 					))}
 				</div>
+				<p className="helper-text">Filenames include the project name and export time in UTC.</p>
 			</div>
+			{executionReport}
+			{declaredSetup && <ExecutionSetupSummary declaredSetup={declaredSetup} projectId={projectId} navigate={navigate} />}
 			<div className="panel-nav">
-				<Button onClick={goPrev} className="secondary">
-					Back
+				<Button onClick={backToTestsPath ? () => navigate(backToTestsPath) : goPrev} className="secondary">
+					{backToTestsPath ? "Back to tests" : "Back"}
 				</Button>
 			</div>
 		</Surface>

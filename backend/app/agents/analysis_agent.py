@@ -107,6 +107,85 @@ KNOWN_STATES = [
     "Signed Out",
     "Signed In",
 ]
+_STATE_NAMES = "|".join(state.lower() for state in KNOWN_STATES)
+_FILE_EXTENSION = r"jpg|png|pdf|csv|xlsx|docx|json"
+_FILE_FORMAT_LIST = rf"\.?(?:{_FILE_EXTENSION})(?:(?:\s*[,/]\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+)\.?(?:{_FILE_EXTENSION}))*"
+_QUOTED_VALUE = re.compile(r"""["“]([^"”\n]+)["”]|(?<!\w)['‘]([^'’\n]+)['’]|`([^`\n]+)`""")
+_POLICY_VALUE = re.compile(rf"(?:{_STATE_NAMES}|\.?(?:{_FILE_EXTENSION}))")
+_POLICY_CLAUSE = re.compile(
+    r"[;\n]|\.(?=\s|$)|\s+(?:but\b|and\s+(?=(?:reject|disallow|prevent|accept|upload|allow|export|download|show|display|present|return)\b))\s*"
+)
+_UPLOAD_ACTION = r"(?:upload(?:s|ed|ing)?|attach(?:es|ed|ing)?)"
+_UPLOAD_CONTEXT = re.compile(rf"\b{_UPLOAD_ACTION}\b")
+_ATTACHMENT_CONTEXT = re.compile(r"\battachments?\b")
+_FILE_CLAUSE = re.compile(
+    rf",?\s+which\b|,?\s+and\s+(?!(?:\.?(?:{_FILE_EXTENSION})|must|may|can|shall|should|with|up to)\b)"
+    r"|,\s+(?=(?:export|download|show|display|present|return)\b)"
+)
+_NEGATED_UPLOAD = re.compile(
+    r"\b(?:reject(?:s|ed|ing)?|disallow(?:s|ed|ing)?|prohibit(?:s|ed|ing)?|unsupported|(?:not|never)\s+(?:allow|accept|upload)"
+    r"|not\s+(?:be\s+)?(?:uploaded|accepted|allowed))\b"
+)
+_EXCLUSIVE_UPLOAD_FORMATS = re.compile(
+    rf"\b(?:only\s+(?P<files>{_FILE_FORMAT_LIST})\s+(?:[a-z-]+\s+)?(?:uploads?|attachments?"
+    r"|files?(?: types?)?\s+(?:(?:may|can|must|shall) be uploaded|are allowed for upload))\b"
+    rf"|(?:upload|accept|allow|support)(?:s|ed)?\s+only\s+(?P<direct>{_FILE_FORMAT_LIST})"
+    r"(?=\s+(?:(?:[a-z-]+\s+)?(?:files?|attachments?|uploads?|images?|photos?|documents?)|with|up to)\b|\s*$))"
+)
+_SUPPORTED_UPLOAD_FORMATS = re.compile(
+    rf"\b{_UPLOAD_ACTION}\b[^,]{{0,80}}?\s+(?:in|as)\s+(?P<formats>{_FILE_FORMAT_LIST})\s+(?:file\s+)?formats?\b"
+    rf"|\b(?:upload|accept|allow|support)(?:s|ed)?\s+(?P<files>{_FILE_FORMAT_LIST})\s+(?:files?|uploads?|attachments?)\b"
+)
+_UPLOAD_SIZE = re.compile(r"\b(?:max(?:imum)?|up to|at most|no more than|must not exceed)\s+(\d+(?:\.\d+)?)\s*(kb|mb|gb)\b")
+_STATUS_REFERENCE = re.compile(
+    rf"\b(?:(?:{_STATE_NAMES})\s+(?:status|state|expense reports?)|(?:status|state)\s+is\s+(?:{_STATE_NAMES})"
+    rf"|(?:when|while|if|unless)\s+[\w -]{{1,50}}?\s+(?:is|remains)\s+(?:{_STATE_NAMES}))\b"
+)
+_STATUS_CONDITION = re.compile(r"\b(?:only|when|while|until|if|unless|keep|remain)\b")
+_WORKFLOW_ACTION = r"(?:chang(?:e|ing)|mov(?:e|ing)|transition(?:ing)?|revert(?:ing)?|set(?:ting)?|lock(?:ing)?|reject(?:ing)?|approv(?:e|ing)|submit(?:ting)?)"
+_BLOCKED_WORKFLOW_ACTION = re.compile(
+    rf"\b(?:(?:not|never)\s+(?:(?:allow|permit)\b[^,]{{0,80}}?\s+)?{_WORKFLOW_ACTION}"
+    rf"|(?:prevent|prohibit|disallow|forbid)(?:s|ed)?\b[^,]{{0,80}}?\s+{_WORKFLOW_ACTION}"
+    r"|(?:is|are)\s+(?:prohibited|disallowed|forbidden|not allowed))\b"
+)
+_ORDERED_TRANSITION = re.compile(
+    rf"\b(?:change|move|transition|revert|set)(?:s|d|ed)?\s+(?:(?:(?P<object>[^,]{{0,80}}?)\bfrom|the)\s+)?"
+    rf"(?P<before>{_STATE_NAMES})(?:\s+(?P<kind>expense reports?|status|state))?\s+to\s+(?P<after>{_STATE_NAMES})\b"
+)
+_EXPENSE_REPORT = re.compile(r"\bexpense reports?\b")
+_EXPENSE_REJECTION = re.compile(r"\breject(?:s|ing)?\s+(?:(?:an?|the|submitted)\s+)*expense reports?\b(?!\s+(?:attachments?|files?|payloads?))")
+_REQUIRED_REASON = re.compile(r"\brequir(?:e[sd]?|ing)\b[^.]*\breason\b|\breason\b[^.]*\bis required\b")
+_OPTIONAL_REASON = re.compile(r"\b(?:not|never)\s+requir(?:e[sd]?|ing)\b")
+_ACTION_START = r"(?:^\s*|,\s*|\b(?:to|can|may|must|shall|should|will|then|and|system|application|users?|customers?)\s+(?:(?:not|never)\s+)?)"
+_DISPLAY_OBJECT = r"(?:buttons?|labels?|captions?|links?|tabs?|menus?|icons?|previews?|fields?|history|pages?|dialogs?|options?|status)"
+_DISPLAY_PHRASE = rf"(?:[\w-]+\s+){{0,2}}{_DISPLAY_OBJECT}\b"
+_FILE_TRANSFER = r"(?:export|download|import|upload)"
+_FILE_OR_INSTALL_ACTION = re.compile(
+    rf"{_ACTION_START}(?:{_FILE_TRANSFER}|attach|install|uninstall|upgrade)(?:s|es)?\b(?!\s+{_DISPLAY_PHRASE})\s+\S"
+    r"|\b(?:be|is|are)\s+(?:exported|downloaded|imported|uploaded|attached|installed|uninstalled|upgraded)\b"
+    r"|\buploaded\s+(?:file|attachment)\s+(?:must|shall|may|can)\b"
+    rf"|{_ACTION_START}(?:provide|offer|generate)s?\s+(?:(?:a|an|the)\s+)?(?:{_FILE_EXTENSION})\s+(?:download|export)\b(?!\s+{_DISPLAY_PHRASE})"
+    rf"|\ballows?\s+(?:(?:authenticated|authorized|secure)\s+)?{_FILE_TRANSFER}\s+of\b"
+)
+_DELIVERY_CHANNEL = r"(?:e-?mails?(?!\s+(?:address(?:es)?|fields?|inputs?|values?|preferences?)\b)|sms|webhooks?)"
+_DELIVERY_ACTION = re.compile(
+    rf"{_ACTION_START}(?:send|deliver|receive)(?:s)?\s+[^,]{{0,72}}?\b{_DELIVERY_CHANNEL}\b"
+    rf"|\b{_DELIVERY_CHANNEL}\s+(?:is|are|(?:must|may|can|should|will|shall) be)\s+(?:sent|delivered|received)\b"
+    rf"|{_ACTION_START}e-?mail(?:s)?\s+(?:a|an|the)\s+(?!{_DISPLAY_OBJECT}\b)\S"
+    rf"|{_ACTION_START}notif(?:y|ies)\s+[^,]{{0,60}}?\b(?:by|via)\s+{_DELIVERY_CHANNEL}\b"
+    r"|\breset\b[^,]{0,72}?\bvia (?:an? )?e-?mail (?:link|message)\b"
+)
+_EXTERNAL_RESOURCE = r"(?:apis?|endpoints?|webhooks?|providers?|services?)"
+_EXTERNAL_TARGET = rf"(?:[\w-]+\s+){{0,5}}{_EXTERNAL_RESOURCE}\b(?!\s+(?:keys?|tokens?|accounts?|{_DISPLAY_OBJECT})\b)"
+_EXTERNAL_EXCHANGE = re.compile(
+    rf"{_ACTION_START}(?:call|invoke|query|use|contact|integrate with)s?\s+{_EXTERNAL_TARGET}"
+    rf"|\b(?:send|post|forward)s?\s+[^,]{{0,72}}?\bto\s+{_EXTERNAL_TARGET}"
+    rf"|\bdepends? on\s+{_EXTERNAL_TARGET}"
+)
+_EXTERNAL_NAME = re.compile(rf"[\w-]+(?:\s+[\w-]+){{0,4}}\s+{_EXTERNAL_RESOURCE}")
+_TARGET_CONTEXT = re.compile(r"\b(?:to|on|with|via|call|invoke|query|use|contact)\s+(?:(?:a|an|the)\s+)?$")
+_OPERATION_CONDITION = re.compile(r"\b(?:when|if|unless|while|before|after)\b")
+_INPUT_VALIDATION = re.compile(r"\b(?:future dates?|validation|validates?)\b")
 
 ROLE_PATTERNS = [
     "users",
@@ -178,39 +257,68 @@ def _title_from_requirement(requirement: Requirement) -> str:
     return f"{text[:69].rstrip()}..."
 
 
-def _infer_rule_type(text: str) -> str:
+def _policy_clauses(text: str, *, keep_external_targets: bool = False) -> list[str]:
+    # Retain exact quoted state names and file extensions inside policy syntax.
+    # A UI message or sample name cannot supply the surrounding policy.
+    def policy_value(match: re.Match[str]) -> str:
+        value = next(value for value in match.groups() if value is not None)
+        if _POLICY_VALUE.fullmatch(value):
+            return value
+        if keep_external_targets and _EXTERNAL_NAME.fullmatch(value) and _TARGET_CONTEXT.search(match.string[max(0, match.start() - 32) : match.start()]):
+            return value.split()[-1]
+        return " "
+
+    return _POLICY_CLAUSE.split(_QUOTED_VALUE.sub(policy_value, text.lower()))
+
+
+def has_integration_evidence(text: str) -> bool:
+    """Recognize observable transfer, delivery, or explicitly external operations."""
+    return any(
+        pattern.search(clause)
+        for policy_clause in _policy_clauses(text, keep_external_targets=True)
+        for clause in _OPERATION_CONDITION.split(policy_clause)
+        for pattern in (_FILE_OR_INSTALL_ACTION, _DELIVERY_ACTION, _EXTERNAL_EXCHANGE)
+    )
+
+
+def _infer_rule_type(text: str, workflow_evidence: bool, integration_evidence: bool) -> str:
     lowered = text.lower()
     if any(keyword in lowered for keyword in ("allow only", "permission", "role", "admin", "manager", "employee")):
         return "Authorization"
-    if any(keyword in lowered for keyword in ("status", "state", "draft", "submitted", "approved", "rejected", "lock")):
+    if workflow_evidence:
         return "State Transition"
+    if integration_evidence:
+        return "Integration"
     if any(keyword in lowered for keyword in ("validate", "validation", "required", "must", "prevent", "future date")):
         return "Validation"
-    if any(keyword in lowered for keyword in ("email", "send", "export", "upload")):
-        return "Integration"
     if any(keyword in lowered for keyword in ("search", "sort", "keyword", "relevance")):
         return "Data"
     return "Business"
 
 
-def _build_business_rules(requirement: Requirement) -> List[Dict[str, Any]]:
+def _build_business_rules(requirement: Requirement, workflow_evidence: bool, integration_evidence: bool) -> List[Dict[str, Any]]:
     return [
         {
             "id": f"{requirement.id}-BR-01",
             "requirement_id": requirement.id,
             "title": _title_from_requirement(requirement),
             "description": requirement.text,
-            "rule_type": _infer_rule_type(requirement.text),
+            "rule_type": _infer_rule_type(requirement.text, workflow_evidence, integration_evidence),
         }
     ]
 
 
-def _extract_field_constraints(requirement: Requirement) -> List[Dict[str, Any]]:
-    text = requirement.text
-    lowered = text.lower()
+def _extract_field_constraints(requirement: Requirement, policy_clauses: list[str]) -> List[Dict[str, Any]]:
+    lowered = requirement.text.lower()
     constraints: List[Dict[str, Any]] = []
 
-    size_match = re.search(r"max\s+(\d+(?:\.\d+)?)\s*(kb|mb|gb)", lowered)
+    file_clauses = [
+        clause
+        for policy_clause in policy_clauses
+        for clause in _FILE_CLAUSE.split(policy_clause)
+        if (_UPLOAD_CONTEXT.search(clause) or _ATTACHMENT_CONTEXT.search(clause)) and not _NEGATED_UPLOAD.search(clause)
+    ]
+    size_match = next((match for clause in file_clauses if _UPLOAD_CONTEXT.search(clause) and (match := _UPLOAD_SIZE.search(clause))), None)
     if size_match:
         value = f"{size_match.group(1)} {size_match.group(2).upper()}"
         constraints.append(
@@ -226,18 +334,21 @@ def _extract_field_constraints(requirement: Requirement) -> List[Dict[str, Any]]
             }
         )
 
-    allowed_extensions = re.findall(r"\b(jpg|png|pdf|csv|xlsx|docx|json)\b", lowered)
-    if allowed_extensions:
-        allowed_values = ", ".join(extension.upper() for extension in _dedupe_strings(allowed_extensions))
+    exclusive = next((match for clause in file_clauses if (match := _EXCLUSIVE_UPLOAD_FORMATS.search(clause))), None)
+    if format_match := exclusive or next((match for clause in file_clauses if (match := _SUPPORTED_UPLOAD_FORMATS.search(clause))), None):
+        listed_formats = next(group for group in format_match.groups() if group is not None)
+        extensions = re.findall(rf"\b({_FILE_EXTENSION})\b", listed_formats)
+        allowed_values = ", ".join(extension.upper() for extension in _dedupe_strings(extensions))
+        description = f"Only the following file types are allowed: {allowed_values}." if exclusive else f"Supported upload file types: {allowed_values}."
         constraints.append(
             {
                 "id": f"{requirement.id}-FC-{len(constraints) + 1:02d}",
                 "requirement_id": requirement.id,
                 "field_name": "uploaded file",
-                "description": f"Only the following file types are allowed: {allowed_values}.",
+                "description": description,
                 "constraint_type": "File Type",
                 "value": allowed_values,
-                "negative_example": "Upload an unsupported file type",
+                "negative_example": "Upload an unsupported file type" if exclusive else None,
             }
         )
 
@@ -284,7 +395,7 @@ def _extract_field_constraints(requirement: Requirement) -> List[Dict[str, Any]]
             }
         )
 
-    if "require" in lowered and "reason" in lowered:
+    if any(_REQUIRED_REASON.search(clause) and not _OPTIONAL_REASON.search(clause) for clause in policy_clauses):
         constraints.append(
             {
                 "id": f"{requirement.id}-FC-{len(constraints) + 1:02d}",
@@ -353,12 +464,10 @@ def _extract_role_permissions(requirement: Requirement) -> List[Dict[str, Any]]:
     return permissions
 
 
-def _extract_state_transitions(requirement: Requirement) -> List[Dict[str, Any]]:
-    text = requirement.text.strip().rstrip(".")
-    lowered = text.lower()
+def _extract_state_transitions(requirement: Requirement, policy_clauses: list[str]) -> List[Dict[str, Any]]:
     transitions: List[Dict[str, Any]] = []
 
-    def add_transition(entity: str, from_state: str, to_state: str, trigger: str, guards: Optional[str] = None) -> None:
+    def add_transition(entity: str, from_state: str, to_state: str, guards: Optional[str] = None) -> None:
         transitions.append(
             {
                 "id": f"{requirement.id}-ST-{len(transitions) + 1:02d}",
@@ -366,32 +475,44 @@ def _extract_state_transitions(requirement: Requirement) -> List[Dict[str, Any]]
                 "entity": entity,
                 "from_state": from_state,
                 "to_state": to_state,
-                "trigger": trigger,
+                "trigger": _title_from_requirement(requirement),
                 "guards": guards,
             }
         )
 
-    if "lock the account" in lowered:
-        add_transition("Account", "Active", "Locked", "Exceed failed login threshold")
-
-    if "draft status" in lowered and "submit" in lowered:
-        add_transition("Expense report", "Draft", "Submitted", "Employee submits report")
-
-    if "approve" in lowered and "submitted status" in lowered:
-        add_transition("Expense report", "Submitted", "Approved", "Manager approves report")
-
-    if "reject" in lowered:
-        add_transition("Expense report", "Submitted", "Rejected", "Manager rejects report", "Rejection reason entered")
-
-    if not transitions:
-        mentioned_states = [state for state in KNOWN_STATES if state.lower() in lowered]
-        if len(mentioned_states) >= 2:
-            add_transition("Workflow item", mentioned_states[0], mentioned_states[1], _title_from_requirement(requirement))
+    for clause in policy_clauses:
+        if _BLOCKED_WORKFLOW_ACTION.search(clause):
+            continue
+        expense = bool(_EXPENSE_REPORT.search(clause))
+        rejection = bool(_EXPENSE_REJECTION.search(clause))
+        reason = (
+            "Rejection reason entered"
+            if rejection and _REQUIRED_REASON.search(clause) and not _OPTIONAL_REASON.search(clause) and "rejection reason" in clause
+            else None
+        )
+        if change := _ORDERED_TRANSITION.search(clause):
+            subject = change["object"] or change["kind"] or clause[: change.start()].rsplit(",", 1)[-1]
+            entity = "Workflow item"
+            if _EXPENSE_REPORT.search(subject) or (expense and re.search(r"\breports?\s*$", subject)):
+                entity = "Expense report"
+            elif re.search(r"\baccount\b", subject):
+                entity = "Account"
+            guards = reason if entity == "Expense report" and change["after"] == "rejected" else None
+            add_transition(entity, change["before"].title(), change["after"].title(), guards)
+        elif re.search(r"\block(?:s|ed|ing)?\s+(?:(?:an?|the)\s+)?account\b", clause):
+            add_transition("Account", "Unknown", "Locked")
+        elif rejection:
+            source = "Submitted" if re.search(r"\bsubmitted (?:expense reports?|status|state)\b", clause) else "Unknown"
+            add_transition("Expense report", source, "Rejected", reason)
+        elif expense and re.search(r"\bdraft status\b.*\buntil\b.*\bsubmit(?:s|ted)?\b", clause):
+            add_transition("Expense report", "Draft", "Submitted")
+        elif expense and re.search(r"\bapprove(?:s|ing)?\b.*\bsubmitted status\b", clause):
+            add_transition("Expense report", "Submitted", "Approved")
 
     return transitions
 
 
-def _extract_risk_signals(requirement: Requirement) -> List[Dict[str, Any]]:
+def _extract_risk_signals(requirement: Requirement, workflow_evidence: bool, integration_evidence: bool, validation_evidence: bool) -> List[Dict[str, Any]]:
     lowered = requirement.text.lower()
     risks: List[Dict[str, Any]] = []
 
@@ -409,30 +530,14 @@ def _extract_risk_signals(requirement: Requirement) -> List[Dict[str, Any]]:
 
     if any(keyword in lowered for keyword in ("sign in", "password", "reset password", "lock the account")):
         add_risk("Authentication edge cases", "Authentication flows are security-sensitive and failure-prone.", "Security", "High")
-    if any(keyword in lowered for keyword in ("upload", "file", "jpg", "png", "future date", "validation")):
-        add_risk("Input validation gaps", "Uploaded content and validated fields need negative coverage.", "Validation", "Medium")
-    if any(keyword in lowered for keyword in ("status", "draft", "submitted", "approved", "rejected")):
+    if validation_evidence:
+        add_risk("Input validation gaps", "The stated input constraints need negative coverage.", "Validation", "Medium")
+    if workflow_evidence:
         add_risk("Workflow transition errors", "Status-driven behavior can fail at guard conditions or wrong states.", "Workflow", "High")
-    if any(keyword in lowered for keyword in ("email", "send", "confirmation email", "export", "csv")):
-        add_risk("External dependency behavior", "Integrations or export paths can fail independently of core UI flows.", "Integration", "Medium")
+    if integration_evidence:
+        add_risk("Integration outcome", "Verify the observable result of the stated operation.", "Integration", "Medium")
 
     return risks
-
-
-def _extract_dependencies(requirement: Requirement) -> List[str]:
-    lowered = requirement.text.lower()
-    dependencies: List[str] = []
-
-    if "email" in lowered:
-        dependencies.append("Email delivery service")
-    if any(keyword in lowered for keyword in ("upload", "photo", "file")):
-        dependencies.append("File storage service")
-    if any(keyword in lowered for keyword in ("search", "relevance", "keyword")):
-        dependencies.append("Search indexing service")
-    if any(keyword in lowered for keyword in ("export", "csv")):
-        dependencies.append("Export service")
-
-    return _dedupe_strings(dependencies)
 
 
 def _suggested_scenarios(
@@ -440,7 +545,7 @@ def _suggested_scenarios(
     field_constraints: List[Dict[str, Any]],
     role_permissions: List[Dict[str, Any]],
     state_transitions: List[Dict[str, Any]],
-    dependencies: List[str],
+    integration_evidence: bool,
 ) -> List[str]:
     lowered = requirement.text.lower()
     suggestions = ["Happy Path"]
@@ -455,7 +560,7 @@ def _suggested_scenarios(
         suggestions.append("Authorization")
     if state_transitions:
         suggestions.append("State Transition")
-    if dependencies:
+    if integration_evidence:
         suggestions.append("Integration")
     if any(keyword in lowered for keyword in ("search", "sort", "keyword", "results")):
         suggestions.append("Data Variation")
@@ -466,12 +571,17 @@ def _suggested_scenarios(
 def fallback_requirement_analysis(requirements: List[Requirement]) -> List[Dict[str, Any]]:
     analysis: List[Dict[str, Any]] = []
     for requirement in requirements:
-        business_rules = _build_business_rules(requirement)
-        field_constraints = _extract_field_constraints(requirement)
+        policy_clauses = _policy_clauses(requirement.text)
+        integration_evidence = has_integration_evidence(requirement.text)
+        state_transitions = _extract_state_transitions(requirement, policy_clauses)
+        workflow_evidence = bool(state_transitions or any(_STATUS_REFERENCE.search(clause) and _STATUS_CONDITION.search(clause) for clause in policy_clauses))
+        business_rules = _build_business_rules(requirement, workflow_evidence, integration_evidence)
+        field_constraints = _extract_field_constraints(requirement, policy_clauses)
         role_permissions = _extract_role_permissions(requirement)
-        state_transitions = _extract_state_transitions(requirement)
-        risk_signals = _extract_risk_signals(requirement)
-        dependencies = _extract_dependencies(requirement)
+        validation_evidence = any(_INPUT_VALIDATION.search(clause) for clause in policy_clauses) or any(
+            constraint["constraint_type"] in {"File Type", "File Size"} for constraint in field_constraints
+        )
+        risk_signals = _extract_risk_signals(requirement, workflow_evidence, integration_evidence, validation_evidence)
         analysis.append(
             {
                 "requirement_id": requirement.id,
@@ -486,12 +596,18 @@ def fallback_requirement_analysis(requirements: List[Requirement]) -> List[Dict[
                     field_constraints,
                     role_permissions,
                     state_transitions,
-                    dependencies,
+                    integration_evidence,
                 ),
-                "dependencies": dependencies,
+                "dependencies": [],
             }
         )
     return analysis
+
+
+def normalize_requirement_text(value: Any, source_text: str) -> str:
+    """Use the exact source text when the model echo differs only at the boundaries."""
+    text = str(value or "").strip()
+    return source_text if not text or text == source_text.strip() else text
 
 
 def normalize_requirement_analysis(raw_analysis: List[Dict[str, Any]], requirements: List[Requirement]) -> List[Dict[str, Any]]:
@@ -609,14 +725,14 @@ def normalize_requirement_analysis(raw_analysis: List[Dict[str, Any]], requireme
 
         normalized_by_requirement[requirement_id] = {
             "requirement_id": requirement_id,
-            "requirement_text": str(item.get("requirement_text") or requirement.text).strip() or requirement.text,
+            "requirement_text": normalize_requirement_text(item.get("requirement_text"), requirement.text),
             "business_rules": business_rules or fallback["business_rules"],
             "field_constraints": field_constraints or fallback["field_constraints"],
             "role_permissions": role_permissions or fallback["role_permissions"],
             "state_transitions": state_transitions or fallback["state_transitions"],
             "risk_signals": risk_signals or fallback["risk_signals"],
             "suggested_scenarios": _dedupe_strings(list(item.get("suggested_scenarios") or fallback["suggested_scenarios"])),
-            "dependencies": _dedupe_strings(list(item.get("dependencies") or fallback["dependencies"])),
+            "dependencies": _dedupe_strings(list(item.get("dependencies") or [])),
         }
 
     normalized: List[Dict[str, Any]] = []

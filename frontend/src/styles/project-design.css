@@ -396,18 +396,43 @@ select {
 .test-generation-panel.has-test-cases > .panel-description {
 	display: none;
 }
-.test-generation-panel.has-test-cases > .generation-gate-card.ready {
+.test-generation-panel.has-test-cases .generation-gate-card.ready {
 	background: none;
 	border: 0;
 	padding: 0;
 	margin: 0 0 16px;
 }
-.test-generation-panel.has-test-cases > .generation-gate-card.ready strong {
+.test-generation-panel.has-test-cases .generation-gate-card.ready strong {
 	font-weight: 500;
 	color: var(--text-muted);
 }
-.test-generation-panel.has-test-cases > .generation-gate-card.ready p {
+.test-generation-panel.has-test-cases .generation-gate-card.ready p {
 	font-size: var(--font-secondary);
+}
+.saved-suite-review-controls {
+	display: contents;
+}
+
+.compact-workbench .test-generation-panel.has-test-cases {
+	container: saved-suite-review / inline-size;
+}
+
+@container saved-suite-review (min-width: 64rem) {
+	.compact-saved-suite-review-controls {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 8px;
+		margin-block-end: 8px;
+	}
+
+	.test-generation-panel.has-test-cases > .compact-saved-suite-review-controls > .generation-gate-card.ready {
+		margin: 0;
+		padding: 8px 12px;
+	}
+
+	.compact-saved-suite-review-controls :is(button, .workbench-actions) {
+		flex-shrink: 0;
+	}
 }
 .test-quality-summary {
 	display: flex;
@@ -596,6 +621,24 @@ select {
 .test-review-detail .test-detail-meta {
 	font-size: var(--font-secondary);
 	margin: 4px 0;
+}
+.test-review-detail .test-case-purpose {
+	margin-block: 0.25rem 0.5rem;
+	white-space: pre-wrap;
+}
+.test-case-preconditions {
+	background: var(--surface-container);
+	border: 1px solid var(--border-color);
+	margin-block: 0.5rem;
+	padding: 0.5rem 0.75rem;
+}
+.test-review-detail .test-case-preconditions > h3 {
+	margin: 0;
+}
+.test-review-detail .test-case-preconditions > p {
+	margin: 0.25rem 0 0;
+	color: var(--text-main);
+	white-space: pre-wrap;
 }
 .test-inline-findings {
 	margin: 18px 0;
@@ -1045,6 +1088,22 @@ select {
 	width: auto;
 }
 
+.scoped-scenario-refresh-dialog .use-case-decision-panel {
+	gap: var(--space-3);
+}
+.scoped-scenario-refresh-dialog .use-case-decision-panel > h2,
+.scoped-scenario-refresh-dialog .use-case-decision-panel > p,
+.scoped-scenario-refresh-dialog .use-case-decision-panel > section :is(h3, ul) {
+	margin-block: 0;
+}
+.scoped-scenario-refresh-dialog .use-case-decision-panel > section h3 {
+	margin-block-end: var(--space-1);
+}
+.scoped-scenario-refresh-dialog .use-case-decision-options > p {
+	grid-column: 1 / -1;
+	margin-block: 0 var(--space-2);
+}
+
 .scenario-table-toolbar {
 	display: flex;
 	flex-wrap: wrap;
@@ -1147,4 +1206,70 @@ select {
 	background: #eff6ff;
 	border-radius: 8px;
 	margin-bottom: 18px;
+}
+
+.workflow-shell.project-workspaces-v2 {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.project-workspace-navigation,
+.project-workspace-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 1rem;
+}
+
+.project-workspace-navigation {
+	min-width: 0;
+	padding: 0.5rem clamp(1rem, 3vw, 2rem);
+	background: var(--card-bg);
+	border-bottom: 1px solid var(--border-color);
+}
+
+.project-workspace-sections {
+	border-inline-start: 1px solid var(--border-color);
+	padding-inline-start: 0.75rem;
+}
+
+.project-workspace-meta {
+	margin-inline-start: auto;
+}
+
+.project-workspace-section {
+	display: inline-flex;
+	align-items: center;
+	min-height: 2rem;
+	padding: 0.25rem 0.65rem;
+	border-radius: var(--radius-md);
+	color: var(--text-main);
+	text-decoration: none;
+}
+
+.project-workspace-section:hover,
+.project-workspace-section[aria-current="page"] {
+	background: var(--primary-tonal);
+	color: var(--primary-hover);
+	text-decoration: underline;
+	text-underline-offset: 0.2em;
+}
+
+.project-workspace-counts {
+	margin: 0;
+	color: var(--text-muted);
+	font-size: var(--font-body);
+}
+
+@media (min-width: 1200px) {
+	.project-intake {
+		display: grid;
+		gap: 1rem;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		align-items: start;
+	}
+
+	.project-intake > .project-intake-context {
+		grid-column: 2;
+		grid-row: 1 / span 3;
+	}
 }

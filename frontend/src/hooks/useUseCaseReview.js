@@ -12,7 +12,17 @@ const initialOutcome = () => ({
 	announcement: "",
 });
 
-const reviewFingerprint = ({ identity, projectId, snapshotId, baseProjectRevision, decision, comment, scenarioReviews }) =>
+const reviewFingerprint = ({
+	identity,
+	projectId,
+	snapshotId,
+	baseProjectRevision,
+	decision,
+	comment,
+	scenarioReviews,
+	generateTests,
+	template,
+}) =>
 	JSON.stringify({
 		identity,
 		projectId,
@@ -20,6 +30,8 @@ const reviewFingerprint = ({ identity, projectId, snapshotId, baseProjectRevisio
 		baseProjectRevision,
 		decision,
 		scenarioReviews,
+		generateTests,
+		template,
 		comment: `${comment || ""}`.trim(),
 	});
 
@@ -29,13 +41,17 @@ export default function useUseCaseReview({
 	projectId = "",
 	snapshotId = "",
 	baseProjectRevision = null,
+	stageState = null,
 	onCommitted = null,
 	onReload = null,
+	continuation = null,
+	generationTemplate,
 } = {}) {
 	const requestRef = useRef(request);
-	const callbacksRef = useRef({ onCommitted, onReload });
+	const callbacksRef = useRef({ onCommitted, onReload, continuation, generationTemplate });
 	const activeRequestRef = useRef({ sequence: 0, scope: "", phase: "idle" });
 	const retryIdentityRef = useRef(null);
+	const namedApprovalRef = useRef(null);
 	const lastSubmissionRef = useRef({});
 	const submittingRef = useRef(false);
 	const projectScopeRef = useRef("");
@@ -54,7 +70,7 @@ export default function useUseCaseReview({
 	const [outcome, setOutcome] = useState(initialOutcome);
 
 	requestRef.current = request;
-	callbacksRef.current = { onCommitted, onReload };
+	callbacksRef.current = { onCommitted, onReload, continuation, generationTemplate };
 	const projectScope = `${identity}::${projectId}`;
 	const requestScope = `${projectScope}::${snapshotId}::${baseProjectRevision ?? ""}`;
 	projectScopeRef.current = projectScope;
@@ -79,6 +95,7 @@ export default function useUseCaseReview({
 			submittingRef.current = false;
 		}
 		retryIdentityRef.current = null;
+		if (projectChanged || snapshotChanged) namedApprovalRef.current = null;
 
 		if (projectChanged) {
 			setOutcome(initialOutcome());
@@ -112,13 +129,88 @@ export default function useUseCaseReview({
 			projectScopeRef.current = "unmounted";
 			requestScopeRef.current = "unmounted";
 			submittingRef.current = false;
+			namedApprovalRef.current = null;
 		},
 		[]
 	);
 
+	const pendingApproval = continuation?.pendingRequest;
+	const approvalReceipt = continuation?.receipt;
+	const approvalRun = continuation?.run;
+	useEffect(() => {
+		// A status read can hydrate the committed revision before the original POST replies.
+		const attempt = namedApprovalRef.current;
+		if (
+			!attempt ||
+			attempt.projectScope !== projectScope ||
+			attempt.snapshotId !== snapshotId ||
+			decision !== "approve" ||
+			pendingApproval?.stage !== "generate_tests" ||
+			pendingApproval.requestId !== attempt.requestId ||
+			pendingApproval.fingerprint !== attempt.fingerprint ||
+			approvalReceipt?.request_id !== attempt.requestId
+		)
+			return;
+		const approvalRevision = attempt.baseRevision + 1;
+		const humanReview = stageState?.metadata?.latest_human_review;
+		if (
+			baseProjectRevision < approvalRevision ||
+			stageState?.current_snapshot_id !== snapshotId ||
+			stageState.stale ||
+			stageState.approved !== true ||
+			humanReview?.decision !== "approve" ||
+			humanReview.snapshot_id !== snapshotId ||
+			humanReview.reviewer_user_id !== identity ||
+			humanReview.resulting_project_revision !== approvalRevision
+		)
+			return;
+		if (approvalReceipt.run_id) {
+			if (
+				approvalReceipt.blocked_reason ||
+				approvalRun?.run_id !== approvalReceipt.run_id ||
+				approvalRun.request_id !== attempt.requestId ||
+				approvalRun.stage !== "generate_tests" ||
+				approvalRun.source_snapshot_id !== snapshotId ||
+				!Number.isInteger(approvalRun.project_revision) ||
+				approvalRun.project_revision < approvalRevision
+			)
+				return;
+		} else if (!approvalReceipt.blocked_reason) return;
+
+		namedApprovalRef.current = null;
+		retryIdentityRef.current = null;
+		if (activeRequestRef.current.sequence === attempt.sequence) {
+			activeRequestRef.current = { sequence: attempt.sequence + 1, scope: requestScope, phase: "idle" };
+			submittingRef.current = false;
+		}
+		callbacksRef.current.continuation.accept(
+			{ continuation: approvalReceipt.run_id ? approvalRun : null, blocked_reason: approvalReceipt.blocked_reason },
+			attempt.requestId,
+			"generate_tests"
+		);
+		recoveryRef.current.clear({ keepVisible: true });
+		setOutcome({ ...initialOutcome(), status: "success", announcement: "Use Cases approved." });
+	}, [
+		approvalReceipt,
+		approvalRun,
+		baseProjectRevision,
+		decision,
+		identity,
+		pendingApproval,
+		projectScope,
+		requestScope,
+		snapshotId,
+		stageState,
+	]);
+
+	const dismissDecision = () => {
+		namedApprovalRef.current = null;
+	};
+
 	const setDecision = useCallback(
 		(nextDecision) => {
 			recoveryRef.current.setValue((old) => ({ ...old, decision: nextDecision, revision: baseProjectRevision }));
+			namedApprovalRef.current = null;
 			retryIdentityRef.current = null;
 			setOutcome((current) => (current.status === "error" ? { ...current, error: "", status: "idle" } : current));
 		},
@@ -128,6 +220,7 @@ export default function useUseCaseReview({
 	const setComment = useCallback(
 		(nextComment) => {
 			recoveryRef.current.setValue((old) => ({ ...old, comment: nextComment, revision: baseProjectRevision }));
+			namedApprovalRef.current = null;
 			retryIdentityRef.current = null;
 			setOutcome((current) => (current.status === "error" ? { ...current, error: "", status: "idle" } : current));
 		},
@@ -153,6 +246,8 @@ export default function useUseCaseReview({
 				return null;
 			}
 			const normalizedComment = scenarioReviews ? "" : `${comment || ""}`.trim();
+			const approval = callbacksRef.current.continuation;
+			const generateTests = options.generateTests === true && submittedDecision === "approve" && Boolean(approval);
 			if (submittedDecision === "request_changes" && !normalizedComment) {
 				setOutcome({
 					status: "error",
@@ -167,6 +262,14 @@ export default function useUseCaseReview({
 			const scope = requestScope;
 			const sequence = activeRequestRef.current.sequence + 1;
 			activeRequestRef.current = { sequence, scope, phase: "pending" };
+			const pending = approval?.pendingRequest;
+			const pendingOutcome = approval?.unresolved;
+			// Preserve the original body even when template settings reset during reload.
+			const template = generateTests
+				? pendingOutcome && pending?.stage === "generate_tests"
+					? pending.template
+					: callbacksRef.current.generationTemplate
+				: undefined;
 			const fingerprint = reviewFingerprint({
 				identity,
 				projectId,
@@ -175,9 +278,19 @@ export default function useUseCaseReview({
 				decision: submittedDecision,
 				scenarioReviews,
 				comment: normalizedComment,
+				generateTests,
+				template,
 			});
+			if (pendingOutcome && (!generateTests || pending?.fingerprint !== fingerprint)) {
+				setOutcome({
+					...initialOutcome(),
+					status: "error",
+					error: "Check the pending approval or retry it with the original decision and comment.",
+				});
+				return null;
+			}
 			if (retryIdentityRef.current?.fingerprint !== fingerprint) {
-				retryIdentityRef.current = { fingerprint, requestId: createRequestId() };
+				retryIdentityRef.current = { fingerprint, requestId: pending?.fingerprint === fingerprint ? pending.requestId : createRequestId() };
 			}
 			const requestId = retryIdentityRef.current.requestId;
 			const isCurrent = () =>
@@ -188,6 +301,12 @@ export default function useUseCaseReview({
 			const isProjectCurrent = () => activeRequestRef.current.sequence === sequence && projectScopeRef.current === projectScope;
 
 			submittingRef.current = true;
+			namedApprovalRef.current = generateTests
+				? { projectScope, snapshotId, requestId, fingerprint, baseRevision: baseProjectRevision, sequence }
+				: null;
+			if (generateTests) {
+				approval.begin({ requestId, fingerprint, baseRevision: baseProjectRevision, stage: "generate_tests", template });
+			}
 			setOutcome({ status: "submitting", error: "", conflict: null, response: null, announcement: "Saving review decision…" });
 			try {
 				const response = await submitUseCaseReviewDecision(requestRef.current, {
@@ -198,9 +317,15 @@ export default function useUseCaseReview({
 					scenarioReviews,
 					comment: normalizedComment,
 					requestId,
+					generateTests,
+					template,
 				});
 				if (!isCurrent()) {
 					return null;
+				}
+				if (generateTests) {
+					namedApprovalRef.current = null;
+					approval.accept(response, requestId, "generate_tests");
 				}
 				retryIdentityRef.current = null;
 				recoveryRef.current.clear({ keepVisible: true });
@@ -255,10 +380,16 @@ export default function useUseCaseReview({
 				}
 				return response;
 			} catch (error) {
+				const status = error?.status;
+				const rejectedReview = error?.conflict?.reload_required === true && Number.isInteger(error.conflict.latest_revision);
+				if (generateTests && status >= 400 && status < 500 && (status !== 409 || rejectedReview)) {
+					if (namedApprovalRef.current?.requestId === requestId) namedApprovalRef.current = null;
+					approval.clearPending(requestId);
+				}
 				if (!isCurrent()) {
 					return null;
 				}
-				if (error?.status === 409) {
+				if (status === 409) {
 					setOutcome({
 						status: "conflict",
 						error: error.message,
@@ -272,7 +403,9 @@ export default function useUseCaseReview({
 						error: error?.message || "The Use Cases decision could not be saved.",
 						conflict: null,
 						response: null,
-						announcement: "The review decision was not saved.",
+						announcement: generateTests
+							? "The approval outcome could not be confirmed. Check Test Cases generation status."
+							: "The review decision was not saved.",
 					});
 				}
 				return null;
@@ -329,6 +462,7 @@ export default function useUseCaseReview({
 
 	return {
 		recovery,
+		dismissDecision,
 		decision,
 		setDecision,
 		comment,

@@ -102,6 +102,112 @@ class WorkflowProjectServiceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.collection_patch.stop()
 
+    def test_project_detail_projects_exact_reviewed_design_policy_without_approval_promotion(self):
+        from os import environ
+
+        from app.services.requirement_scope import approved_generation_requirements
+        from app.services.suite_quality import build_suite_design_proof
+        from app.services.test_case_quality import case_source_hash
+        from test_suite_quality import attach_suite, fixture
+
+        seed, payload, metadata = fixture(missing_setup=True)
+        actor = AuthUser(sub=seed.owner_user_id, name="Owner")
+        path = f"qa_projects/{seed.project_id}"
+        self.store[path] = seed.model_dump(exclude={"current_snapshots", "timeline", "execution_runs"})
+        for snapshot in seed.current_snapshots.values():
+            self.store[f"{path}/snapshots/{snapshot.snapshot_id}"] = snapshot.model_dump()
+
+        current = get_project(seed.project_id, actor=actor)
+        hashes = {row.id: case_source_hash(row.model_dump(mode="json")) for row in approved_generation_requirements(current)}
+        metadata["source_requirement_hashes"] = hashes
+        payload["substantive_assessment"]["reviewed_source_binding"]["requirement_hashes"] = hashes
+        proof = build_suite_design_proof(current, payload, metadata, plan_snapshot_id="plan-v1")
+        self.assertIsNotNone(proof)
+        suite = attach_suite(current, payload, metadata, proof=proof)
+        self.store[path]["stage_state"]["test_cases"] = current.stage_state["test_cases"].model_dump()
+        self.store[f"{path}/snapshots/{suite.snapshot_id}"] = suite.model_dump()
+
+        with patch.dict(environ, {"TCG_DESIGN_DELIVERY_ENABLED": "true"}):
+            enabled = get_project(seed.project_id, actor=actor)
+            self.assertTrue(enabled.design_delivery_enabled)
+            self.assertTrue(enabled.reviewed_design_available)
+            self.assertEqual(enabled.suite_quality.declared_setup, "blocked")
+            self.assertFalse(enabled.stage_state["test_cases"].approved)
+            self.store[path]["stage_state"]["test_cases"]["stale"] = True
+            self.assertFalse(get_project(seed.project_id, actor=actor).reviewed_design_available)
+        self.store[path]["stage_state"]["test_cases"]["stale"] = False
+        with patch.dict(environ, {"TCG_DESIGN_DELIVERY_ENABLED": "false"}):
+            disabled = get_project(seed.project_id, actor=actor)
+            self.assertFalse(disabled.design_delivery_enabled)
+            self.assertFalse(disabled.reviewed_design_available)
+            self.assertEqual(disabled.suite_quality.design_status, "complete")
+
+    def test_testing_intent_round_trips_separately_from_saved_sources(self) -> None:
+        project = create_project(name="Booking", description="Project description", actor=self.actor, request_id="create")
+        append_stage_snapshot(
+            project_id=project.project_id,
+            stage="context",
+            payload={"notes": "Source facts"},
+            operation="requirements.enrich",
+            actor=self.actor,
+            request_id="context",
+            approved=True,
+        )
+        baseline = get_project(project.project_id, actor=self.actor)
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[get_current_user] = lambda: self.actor
+        path = f"/projects/{project.project_id}"
+        with TestClient(app) as client:
+            self.assertIsNone(client.get(path).json()["testing_intent"])
+            intent = {"objective": "Check high-risk booking changes", "risk_emphasis": "edge_cases"}
+            response = client.patch(path, json={"base_project_revision": baseline.current_revision, "testing_intent": intent})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["testing_intent"], intent)
+            self.assertEqual(response.json()["description"], "Project description")
+            after = get_project(project.project_id, actor=self.actor)
+            self.assertEqual(after.current_revision, baseline.current_revision + 1)
+            self.assertEqual(after.input_revision, baseline.input_revision)
+            self.assertEqual(after.current_snapshots, baseline.current_snapshots)
+            self.assertEqual(after.stage_state, baseline.stage_state)
+
+            renamed = client.patch(path, json={"name": "Renamed booking"})
+            self.assertEqual(renamed.status_code, 200, renamed.text)
+            self.assertEqual(renamed.json()["testing_intent"], intent)
+            reset = client.patch(path, json={"base_project_revision": renamed.json()["current_revision"], "testing_intent": {"objective": ""}})
+            self.assertEqual(reset.status_code, 200, reset.text)
+            self.assertEqual(client.get(path).json()["testing_intent"], {"objective": "", "risk_emphasis": "balanced"})
+
+    def test_testing_intent_requires_revision_owner_and_active_project(self) -> None:
+        project = create_project(name="Booking", description=None, actor=self.actor, request_id="create")
+        app = FastAPI()
+        app.include_router(router)
+        app.dependency_overrides[get_current_user] = lambda: self.actor
+        path = f"/projects/{project.project_id}"
+        intent = {"objective": "Check state transitions", "risk_emphasis": "regression"}
+        valid = {"base_project_revision": project.current_revision, "testing_intent": intent}
+        before = deepcopy(self.store)
+        with TestClient(app) as client:
+            for payload, expected in (
+                ({"testing_intent": intent}, 422),
+                ({**valid, "base_project_revision": project.current_revision - 1}, 409),
+                ({**valid, "testing_intent": {**intent, "objective": "a" * 501}}, 422),
+                ({**valid, "testing_intent": {**intent, "risk_emphasis": "unknown"}}, 422),
+            ):
+                with self.subTest(payload=payload):
+                    self.assertEqual(client.patch(path, json=payload).status_code, expected)
+                    self.assertEqual(self.store, before)
+
+            app.dependency_overrides[get_current_user] = lambda: AuthUser(sub="outsider", name="Outsider")
+            self.assertEqual(client.patch(path, json=valid).status_code, 403)
+            self.assertEqual(self.store, before)
+            app.dependency_overrides[get_current_user] = lambda: self.actor
+            archived = client.patch(path, json={"status": "archived"})
+            self.assertEqual(archived.status_code, 200, archived.text)
+            before = deepcopy(self.store)
+            self.assertEqual(client.patch(path, json={**valid, "base_project_revision": archived.json()["current_revision"]}).status_code, 409)
+            self.assertEqual(self.store, before)
+
     def test_create_list_and_load_project(self) -> None:
         project = create_project(name="Checkout QA", description="Regression scope", actor=self.actor, request_id="req-1")
 
@@ -114,6 +220,48 @@ class WorkflowProjectServiceTests(unittest.TestCase):
 
         loaded = get_project(project.project_id, actor=self.actor)
         self.assertEqual(loaded.description, "Regression scope")
+
+    def test_suite_design_proof_is_stamped_once_and_never_copied_to_a_new_draft(self):
+        project = create_project(name="Exact saved suite", description=None, actor=self.actor, request_id="create")
+        self.assertIsNone(get_project(project.project_id, actor=self.actor).suite_quality)
+        payload = {
+            "test_cases": [
+                {
+                    "id": "TC-1",
+                    "title": "Read the confirmed order",
+                    "steps": [{"step": 1, "action": "Open the order", "expected": "Order ID appears", "test_data": "  β-01  "}],
+                }
+            ]
+        }
+        generated = append_stage_snapshot(
+            project_id=project.project_id,
+            stage="test_cases",
+            payload=payload,
+            operation="testcases.generate",
+            actor=self.actor,
+            request_id="generate",
+            approved=True,
+            suite_design_proof={"schema_version": 1, "suite_snapshot_id": "old-suite"},
+        )
+        self.assertEqual(generated.metadata["suite_design_proof"]["suite_snapshot_id"], generated.snapshot_id)
+        projected = get_project(project.project_id, actor=self.actor).suite_quality
+        self.assertEqual(projected.suite_snapshot_id, generated.snapshot_id)
+        self.assertEqual(projected.design_status, "unknown")
+        self.assertEqual(projected.human_acceptance, "unavailable")
+
+        draft = append_stage_snapshot(
+            project_id=project.project_id,
+            stage="test_cases",
+            payload=payload,
+            operation="testcases.refine",
+            actor=self.actor,
+            request_id="repair",
+            metadata=generated.metadata,
+        )
+        self.assertNotIn("suite_design_proof", draft.metadata)
+        historical = get_project_stage_snapshot(project.project_id, generated.snapshot_id, actor=self.actor)
+        self.assertEqual(historical.metadata["suite_design_proof"], generated.metadata["suite_design_proof"])
+        self.assertEqual(historical.payload["test_cases"][0]["steps"][0]["test_data"], "  β-01  ")
 
     def test_use_case_regeneration_carries_only_unchanged_reviewed_rows(self):
         project = create_project(name="Review carry", description=None, actor=self.actor, request_id="create")

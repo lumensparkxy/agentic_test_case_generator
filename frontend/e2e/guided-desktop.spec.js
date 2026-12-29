@@ -24,6 +24,12 @@ async function fixture(page, count = 50, project = useCaseProjectFixture()) {
 }
 const path = (stage) => `/projects/${USE_CASE_PROJECT_ID}/${stage}`;
 
+async function openCaseReport(page, number) {
+	await page.getByRole("tab", { name: /^Generated Test Cases/ }).press("Enter");
+	await page.getByRole("button", { name: `TC-${number} Checkout ${number}`, exact: true }).press("Enter");
+	await page.getByRole("button", { name: "Report a problem", exact: true }).press("Enter");
+}
+
 for (const width of [1366, 1440, 1920])
 	test(
 		`desktop recovery preserves selection, search and list scroll at ${width}`,
@@ -115,8 +121,21 @@ test("local storage failure is visible and never claims a saved review", async (
 test(
 	"selected-test report prefills evidence, preserves instructions through failure and submits scoped repair",
 	{ tag: "@p1" },
-	async ({ page }) => {
+	async ({ page }, testInfo) => {
 		const { project, api } = await fixture(page);
+		project.current_snapshots.test_cases.payload.test_cases[1].steps = [
+			{ step: 4, action: "Submit order", expected: "Receipt 2 appears" },
+			{ step: 7, action: "Open the saved receipt", expected: "" },
+			{ step: 9, action: "Read the receipt identifier", expected: "The original identifier is displayed" },
+		];
+		api.setProject(project);
+		const savedEvidence = [
+			"Test TC-2: Checkout 2",
+			"Step 4: Submit order | Expected: Receipt 2 appears",
+			"Step 7: Open the saved receipt | Expected: Not specified",
+			"Step 9: Read the receipt identifier | Expected: The original identifier is displayed",
+			"Overall expected: Not specified",
+		].join("\n");
 		let attempt = 0;
 		const bodies = [];
 		await page.route("**/testcases/refine", async (route) => {
@@ -132,20 +151,35 @@ test(
 		await page.goto(path("test-cases"));
 		await page.getByRole("tab", { name: /Generated Test Cases/ }).click();
 		await page.getByRole("button", { name: "TC-2 Checkout 2", exact: true }).click();
-		await page.getByRole("button", { name: "Report a problem", exact: true }).click();
+		const reader = page.getByRole("region", { name: "Selected test case", exact: true });
+		await expect(reader.getByRole("rowheader")).toHaveText(["4", "7", "9"]);
+		await reader.getByRole("button", { name: "Report a problem", exact: true }).press("Enter");
 		const panel = page.getByRole("region", { name: "Improve test quality" });
-		await expect(panel).toContainText("Receipt 2 appears");
-		await panel.getByLabel("What is wrong with this test?").fill("Check the receipt identifier explicitly.");
-		await panel.getByRole("button", { name: "Repair selected test", exact: true }).click();
-		await expect(panel.getByRole("alert")).toContainText("Temporarily unavailable");
+		const report = panel.getByRole("region", { name: "Report a problem · TC-2", exact: true });
+		const evidence = report.locator("pre");
+		const instructions = report.getByRole("textbox", { name: "What is wrong with this test?", exact: true });
+		const repair = report.getByRole("button", { name: "Repair selected test", exact: true });
+		await expect(evidence).toBeVisible();
+		expect(await evidence.textContent()).toBe(savedEvidence);
+		await expect(page.getByRole("tabpanel", { name: "Improve tests", exact: true })).toBeFocused();
+		await page.keyboard.press("Tab");
+		await expect(instructions).toBeFocused();
+		await expect(report.getByText("0 selected", { exact: true })).toHaveCount(0);
+		await instructions.fill("Check the receipt identifier explicitly.");
+		await report.screenshot({ path: testInfo.outputPath("report-saved-steps.png") });
+		await repair.click();
+		await expect(report.getByRole("alert")).toContainText("Temporarily unavailable");
 		await page.reload();
 		await page.getByRole("tab", { name: /Improve tests/ }).click();
-		await expect(panel.getByLabel("What is wrong with this test?")).toHaveValue("Check the receipt identifier explicitly.");
-		await panel.getByRole("button", { name: "Repair selected test", exact: true }).click();
+		await expect(instructions).toHaveValue("Check the receipt identifier explicitly.");
+		expect(await evidence.textContent()).toBe(savedEvidence);
+		await repair.click();
 		await expect(panel).toContainText("1 changed · 0 added · 49 preserved");
-		expect(bodies[1].selected_test_case_ids).toEqual(["TC-2"]);
-		expect(bodies[1].feedback).toContain("Test TC-2: Checkout 2");
-		expect(bodies[1].feedback).toContain("Receipt 2 appears");
+		expect(bodies).toHaveLength(2);
+		for (const body of bodies) {
+			expect(body.selected_test_case_ids).toEqual(["TC-2"]);
+			expect(body.feedback).toContain(`${savedEvidence}\nReported problem: Check the receipt identifier explicitly.`);
+		}
 	}
 );
 
@@ -182,6 +216,151 @@ test("recovers a dropped selected repair response with the same request identity
 	expect(attempts[0].id).toBeTruthy();
 	expect(attempts[0].body.selected_test_case_ids).toEqual(["TC-2"]);
 	expect(attempts[1]).toEqual(attempts[0]);
+});
+
+test(
+	"keeps case report notes separate from suite improvements across navigation and reload",
+	{ tag: "@p1" },
+	async ({ page }, testInfo) => {
+		const { project, api } = await fixture(page, 2);
+		const originalSuite = project.current_snapshots.test_cases;
+		const firstCaseNote = "Check the original receipt on TC-1 only.";
+		const secondCaseNote = "Check the rejection on TC-2 only.";
+		const suiteNote = "Use consistent wording across the saved suite.";
+		await page.addInitScript(
+			({ projectId, snapshotId, instructions }) => {
+				const key = `tcg.draft.v1:${JSON.stringify(["playwright-e2e-user", projectId, "test-improvements"])}`;
+				if (!localStorage.getItem(key)) {
+					localStorage.setItem(key, JSON.stringify({ snapshotId, value: { selected: [], instructions, caseId: "TC-1" } }));
+				}
+			},
+			{ projectId: project.project_id, snapshotId: `${project.project_id}:${originalSuite.snapshot_id}`, instructions: firstCaseNote }
+		);
+		const requests = [];
+		await page.route("**/testcases/refine", (route) => {
+			requests.push(route.request().postDataJSON());
+			const payload = { ...originalSuite.payload, scoped_refinement: { changed: 1, added: 0, preserved: 1 } };
+			const snapshotId = "case-draft-scope-successor";
+			project.current_snapshots.test_cases = { ...originalSuite, snapshot_id: snapshotId, payload };
+			project.stage_state.test_cases.current_snapshot_id = snapshotId;
+			project.current_revision++;
+			api.setProject(project);
+			return route.fulfill({ json: payload });
+		});
+		await page.goto(path("test-cases"));
+		const panel = page.getByRole("region", { name: "Improve test quality" });
+		const caseInstructions = panel.getByRole("textbox", { name: "What is wrong with this test?", exact: true });
+		const suiteInstructions = panel.getByRole("textbox", { name: "Additional instructions (optional)", exact: true });
+		const suiteApply = panel.getByRole("button", { name: "Apply improvements", exact: true });
+		const returnToSuite = panel.getByRole("button", { name: "Return to suite improvements", exact: true });
+		const improve = page.getByRole("tab", { name: /^Improve tests/ });
+		await improve.press("Enter");
+		await expect(caseInstructions).toHaveValue(firstCaseNote);
+		await returnToSuite.press("Enter");
+		await expect(suiteInstructions).toHaveValue("", { timeout: 5000 });
+		await expect(suiteApply).toBeDisabled();
+		await suiteInstructions.scrollIntoViewIfNeeded();
+		await page.screenshot({ path: testInfo.outputPath("empty-suite-draft.png") });
+		await suiteInstructions.fill(suiteNote);
+		await openCaseReport(page, 2);
+		await expect(caseInstructions).toHaveValue("");
+		await caseInstructions.fill(secondCaseNote);
+		await returnToSuite.press("Enter");
+		await expect(suiteInstructions).toHaveValue(suiteNote);
+		await page.reload();
+		await improve.press("Enter");
+		await expect(suiteInstructions).toHaveValue(suiteNote);
+		await openCaseReport(page, 1);
+		await expect(caseInstructions).toHaveValue(firstCaseNote);
+		await openCaseReport(page, 2);
+		await expect(caseInstructions).toHaveValue(secondCaseNote);
+		expect(requests).toEqual([]);
+		await panel.getByRole("button", { name: "Repair selected test", exact: true }).press("Enter");
+		await expect(panel).toContainText("1 changed · 0 added · 1 preserved");
+		expect(requests).toHaveLength(1);
+		expect(requests[0].selected_test_case_ids).toEqual(["TC-2"]);
+		expect(requests[0].feedback).toContain(secondCaseNote);
+		expect(requests[0].feedback).not.toContain(firstCaseNote);
+		expect(requests[0].feedback).not.toContain(suiteNote);
+		await expect(suiteInstructions).toHaveValue("");
+		await expect(suiteApply).toBeDisabled();
+		await page.reload();
+		await improve.press("Enter");
+		await panel.getByText("Previous source draft kept for reference", { exact: true }).press("Enter");
+		await expect(panel.getByText(suiteNote, { exact: false })).toBeVisible();
+		await expect(panel.getByText(firstCaseNote, { exact: false })).toBeVisible();
+		await expect(panel.getByText(secondCaseNote, { exact: false })).toHaveCount(0);
+	}
+);
+
+test("keeps repair failures with their submitted draft when the reviewer switches reports", { tag: "@p1" }, async ({ page }, testInfo) => {
+	const { project, api } = await fixture(page, 2);
+	const firstNote = "Assert the existing receipt for TC-1.";
+	const secondNote = "Check the denial banner in TC-2.";
+	const suiteNote = "Use consistent wording across the suite.";
+	const requests = [];
+	let releaseFailure;
+	const pendingFailure = new Promise((resolve) => {
+		releaseFailure = resolve;
+	});
+	await page.route("**/testcases/refine", async (route) => {
+		requests.push(route.request().postDataJSON());
+		if (requests.length === 1) {
+			await pendingFailure;
+			return route.fulfill({ status: 503, json: { detail: "Temporary failure for TC-1" } });
+		}
+		project.current_revision++;
+		api.setProject(project);
+		return route.fulfill({ status: 409, json: { detail: "Project revision changed" } });
+	});
+	await page.goto(path("test-cases"));
+	await page.getByRole("tab", { name: /^Improve tests/ }).press("Enter");
+	const panel = page.getByRole("region", { name: "Improve test quality" });
+	const instructions = panel.getByRole("textbox", { name: "What is wrong with this test?", exact: true });
+	const suiteInstructions = panel.getByRole("textbox", { name: "Additional instructions (optional)", exact: true });
+	const repair = panel.getByRole("button", { name: "Repair selected test", exact: true });
+	await suiteInstructions.fill(suiteNote);
+	await openCaseReport(page, 2);
+	await instructions.fill(secondNote);
+	await openCaseReport(page, 1);
+	await instructions.fill(firstNote);
+	await repair.press("Enter");
+	await expect.poll(() => requests.length).toBe(1);
+	try {
+		await openCaseReport(page, 2);
+		await expect(instructions).toHaveValue(secondNote);
+		await expect(instructions).toBeDisabled();
+	} finally {
+		releaseFailure();
+	}
+	await expect(repair).toBeEnabled();
+	await expect.soft(panel.getByRole("alert")).toHaveCount(0, { timeout: 5000 });
+	await openCaseReport(page, 1);
+	await expect(panel.getByRole("alert")).toContainText("Temporary failure for TC-1");
+	await expect(instructions).toHaveValue(firstNote);
+	await repair.press("Enter");
+	await expect(panel.getByRole("alert")).toContainText("The project changed");
+	await openCaseReport(page, 2);
+	await expect.soft(panel.getByRole("alert")).toContainText("TC-1", { timeout: 5000 });
+	await expect(instructions).toHaveValue(secondNote);
+	await expect(repair).toBeDisabled();
+	await panel
+		.getByRole("region", { name: "Report a problem · TC-2" })
+		.screenshot({ path: testInfo.outputPath("scoped-revision-conflict.png") });
+	await panel.getByRole("button", { name: "Reload current findings", exact: true }).press("Enter");
+	await expect(panel.getByRole("alert")).toHaveCount(0);
+	await expect(instructions).toHaveValue(secondNote, { timeout: 5000 });
+	await expect(repair).toBeEnabled();
+	await openCaseReport(page, 1);
+	await expect(instructions).toHaveValue("");
+	await expect(repair).toBeDisabled();
+	await panel.getByRole("button", { name: "Return to suite improvements", exact: true }).press("Enter");
+	await expect(suiteInstructions).toHaveValue(suiteNote);
+	expect(requests).toHaveLength(2);
+	for (const request of requests) {
+		expect(request.selected_test_case_ids).toEqual(["TC-1"]);
+		expect(request.feedback).toContain(firstNote);
+	}
 });
 
 test("pasted requirements use reviewed file import and recover without changing source", async ({ page }) => {

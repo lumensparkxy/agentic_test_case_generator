@@ -4,6 +4,7 @@ import { CollectionState } from "../ui/collections";
 import { AlertCircle, ArrowRight, RotateCcw, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { buildSavedFileReportPath } from "../../app/savedFileReportLinks";
 import { formatWorkspaceStatus, getProjectPath, getWorkspaceStatusTone } from "./workspacePresentation";
 
 const isPlainPrimaryClick = (event) =>
@@ -46,10 +47,10 @@ export function WorkspaceSearch({
 	);
 }
 
-export function WorkspaceStatus({ status }) {
+export function WorkspaceStatus({ status, label = formatWorkspaceStatus(status) }) {
 	return (
 		<Badge tone={getWorkspaceStatusTone(status)} className={`workspace-status workspace-status-${getWorkspaceStatusTone(status)}`}>
-			{formatWorkspaceStatus(status)}
+			{label}
 		</Badge>
 	);
 }
@@ -84,6 +85,7 @@ export function ProjectOpenLink({
 	projectId,
 	destination,
 	runRecordId,
+	fileReportId,
 	onOpenProject,
 	children,
 	className = "workspace-open-link",
@@ -97,7 +99,11 @@ export function ProjectOpenLink({
 		);
 	}
 	const projectPath = getProjectPath(projectId, destination);
-	const path = runRecordId ? `${projectPath}?run=${encodeURIComponent(runRecordId)}` : projectPath;
+	const path = runRecordId
+		? `${projectPath}?run=${encodeURIComponent(runRecordId)}`
+		: fileReportId
+			? buildSavedFileReportPath(projectId, fileReportId)
+			: projectPath;
 	return (
 		<Link
 			href={path}

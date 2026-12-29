@@ -10,7 +10,7 @@ from google.api_core.exceptions import GoogleAPICallError
 from google.cloud.firestore_v1 import Client, CollectionReference, DocumentReference, FieldFilter, Query, transactional
 from pydantic import ValidationError
 
-from ..contracts.projects import QaProjectCaseSourceRequirement, QaProjectExecutionRunDetail, QaProjectTestCaseEvidence
+from ..contracts.projects import QaProjectCaseSourceRequirement, QaProjectExecutionRunDetail, QaProjectTestCaseEvidence, QaProjectTestingIntent
 from ..contracts.test_cases import TestCase
 from ..models import (
     AuthUser,
@@ -335,6 +335,7 @@ def get_project(project_id: str, *, actor: AuthUser, _application_retry: bool = 
     _require_owner(payload, actor)
     summary = _summary_from_payload(payload)
     current_snapshots: dict[ProjectStageName, QaProjectStageSnapshot] = {}
+    raw_test_suite = None
     for stage, state in summary.stage_state.items():
         if state.current_snapshot_id:
             snapshot = _snapshot_for(project_id, state.current_snapshot_id)
@@ -351,6 +352,7 @@ def get_project(project_id: str, *, actor: AuthUser, _application_retry: bool = 
                 if stage == "test_cases":
                     from .test_case_quality import generated_suite_review_retryable, project_test_case_view
 
+                    raw_test_suite = snapshot.model_copy()
                     snapshot.payload = project_test_case_view(snapshot.payload)
                     if generated_suite_review_retryable(snapshot):
                         snapshot.metadata = {**snapshot.metadata, "review_retry_available": True}
@@ -380,14 +382,32 @@ def get_project(project_id: str, *, actor: AuthUser, _application_retry: bool = 
             raise ProjectConflictError(application.result_project_revision)
         return get_project(project_id, actor=actor, _application_retry=True)
     sync = payload.get("project_sync")
+    material_review_required = False
+    pending_rebind = False
+    rebound = None
     if sync:
         from .project_inputs import manifest_from_payload
+        from .project_sync_rebind import material_requirements_review_required, material_scope_pending_rebind, public_sync_record
 
-        if sync.get("input_manifest") != manifest_from_payload(payload).model_dump(mode="json"):
+        rebound = sync.get("review_rebind")
+        if not isinstance(rebound, dict):
+            rebound = None
+        expected_inputs = rebound.get("input_manifest") if rebound else sync.get("input_manifest")
+        if expected_inputs != manifest_from_payload(payload).model_dump(mode="json"):
             sync = {**sync, "status": "superseded", "error": "Project sources changed. Review the current sources before starting another update."}
-    return QaProjectDetail(
+        material_review_required = material_requirements_review_required(payload)
+        if baseline := current_snapshots.get("requirements"):
+            pending_rebind = material_scope_pending_rebind(payload, baseline.model_dump())
+        sync = public_sync_record(sync)
+    from .export_evidence import design_delivery_enabled, reviewed_design_available
+
+    detail = QaProjectDetail(
         input_revision=payload.get("input_revision", 0),
+        design_delivery_enabled=design_delivery_enabled(),
+        testing_intent=payload.get("testing_intent"),
         project_sync=sync,
+        material_requirements_review_required=material_review_required,
+        material_scope_pending_rebind=pending_rebind,
         project_decisions=payload.get("project_decisions") or [],
         impact_application=application,
         **summary.model_dump(),
@@ -395,6 +415,19 @@ def get_project(project_id: str, *, actor: AuthUser, _application_retry: bool = 
         timeline=timeline[:100],
         execution_runs=execution_runs[:100],
     )
+    detail._project_sync_rebind = rebound
+    if raw_test_suite is not None:
+        from .suite_quality import resolve_suite_quality
+        from .project_sync_review import SYNC_REVIEW_OPERATIONS, sync_review_available
+
+        if raw_test_suite.operation in SYNC_REVIEW_OPERATIONS:
+            view = detail.current_snapshots["test_cases"]
+            view.metadata = {key: value for key, value in view.metadata.items() if key != "review_retry_available"}
+            if sync_review_available(detail, raw_test_suite, actor):
+                view.metadata["review_retry_available"] = True
+        detail.suite_quality = resolve_suite_quality(detail, raw_suite=raw_test_suite)
+        detail.reviewed_design_available = reviewed_design_available(detail, raw_suite=raw_test_suite)
+    return detail
 
 
 def get_project_stage_snapshot(project_id: str, snapshot_id: str, *, actor: AuthUser) -> QaProjectStageSnapshot:
@@ -797,10 +830,16 @@ def update_project(
     name: Optional[str] = None,
     description: Optional[str] = None,
     status_value: Optional[str] = None,
+    testing_intent: Optional[QaProjectTestingIntent] = None,
     base_project_revision: Optional[int] = None,
 ) -> QaProjectDetail:
     payload = _get_project_payload(project_id)
     _require_owner(payload, actor)
+    if testing_intent is not None:
+        if base_project_revision is None:
+            raise HTTPException(422, "A project revision is required to save testing intent.")
+        if payload.get("status") == "archived":
+            raise HTTPException(409, "Restore the project before changing its testing intent.")
     _check_revision(payload, base_project_revision)
     now = _utcnow()
     next_revision = int(payload.get("current_revision") or 0) + 1
@@ -815,6 +854,8 @@ def update_project(
         update_payload["description"] = description.strip() or None
     if status_value is not None:
         update_payload["status"] = status_value
+    if testing_intent is not None:
+        update_payload["testing_intent"] = {**testing_intent.model_dump(), "objective": testing_intent.objective.strip()}
     _commit_project_revision(
         project_id,
         actor,
@@ -945,6 +986,8 @@ def append_stage_snapshot(
     pending_writes: tuple | list = (),
     transaction_guard=None,
     use_case_draft_payload: Optional[dict[str, Any]] = None,
+    suite_design_proof: Optional[dict[str, Any]] = None,
+    preserve_test_case_rows: bool = False,
 ) -> QaProjectStageSnapshot:
     project_payload = _get_project_payload(project_id)
     _require_owner(project_payload, actor)
@@ -954,6 +997,15 @@ def append_stage_snapshot(
         if existing_snapshot is not None:
             return existing_snapshot
     _check_revision(project_payload, base_project_revision)
+    if stage == "test_cases" and metadata and "suite_design_proof" in metadata:
+        metadata = {key: value for key, value in metadata.items() if key != "suite_design_proof"}
+    if suite_design_proof is not None:
+        if stage != "test_cases" or operation not in {"testcases.generate", "test_cases.review"}:
+            raise ValueError("Only saved generation or assessment can record exact suite design proof.")
+        metadata = {
+            **(metadata or {}),
+            "suite_design_proof": {**suite_design_proof, "suite_snapshot_id": snapshot_id},
+        }
 
     now = _utcnow()
     current_revision = int(project_payload.get("current_revision") or 0)
@@ -1007,6 +1059,10 @@ def append_stage_snapshot(
         now=now,
         idempotency_key=idempotency_key,
     )
+    if preserve_test_case_rows:
+        if stage != "test_cases" or operation != "test_cases.review" or transaction_guard is None:
+            raise ValueError("Raw case preservation requires a fenced saved-suite review.")
+        snapshot_payload["payload"]["test_cases"] = payload["test_cases"]
     if stage == "execution":
         from .quality_feedback import execution_finding_writes
 

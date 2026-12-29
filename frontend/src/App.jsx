@@ -1,11 +1,19 @@
 import ClarificationScopeNotice from "./components/context/ClarificationScopeNotice";
+import TestingIntentPanel from "./components/context/TestingIntentPanel";
+import RouteLink from "./app/RouteLink";
 import { hasApprovedGenerationScope } from "./utils/requirementScope";
 import useReviewDraft from "./hooks/useReviewDraft";
 import useExecutionRecovery from "./hooks/useExecutionRecovery";
 import DraftRecoveryNotice from "./components/reviews/DraftRecoveryNotice";
+import ApprovalContinuationPanel from "./components/reviews/ApprovalContinuationPanel";
+import useApprovalContinuation from "./hooks/useApprovalContinuation";
+import useScopedScenarioRefresh from "./hooks/useScopedScenarioRefresh";
 import useImpactApplication from "./hooks/useImpactApplication";
 import ImpactApplicationBar from "./components/generation/ImpactApplicationBar";
+import ScopedImpactStatus from "./components/generation/ScopedImpactStatus";
 import useRequirementImports from "./hooks/useRequirementImports";
+import useRequirementExtractionStatus from "./hooks/useRequirementExtractionStatus";
+import RequirementExtractionStatus from "./components/requirements/RequirementExtractionStatus";
 import useGuidanceRecovery from "./hooks/useGuidanceRecovery";
 import GuidanceUsed from "./components/knowledge/GuidanceUsed";
 import GenerationGuidance from "./components/knowledge/GenerationGuidance";
@@ -15,9 +23,14 @@ import { Button, Link, Radio, Checkbox, Field, Input, Select, Textarea } from ".
 import { TabList, Tab, TabPanel } from "./components/ui/tabs";
 import { TableScroll, Table, List, ListItem, CollectionState } from "./components/ui/collections";
 import ProjectPageHeader from "./components/layout/ProjectPageHeader";
-import { improvementFindings } from "./components/generation/improvementFindings";
+import ProjectWorkspaceNavigation from "./components/layout/ProjectWorkspaceNavigation";
+import { improvementFindings, requiresIndependentReview } from "./components/generation/improvementFindings";
 import ReviewGroupSummary from "./components/generation/ReviewGroupSummary";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SavedRepairEvidence, SelectedCaseRepair, SelectedCaseRepairStatus } from "./components/generation/SelectedCaseRepair";
+import useSelectedCaseRepair from "./hooks/useSelectedCaseRepair";
+import SuiteQualitySummary, { findExactSuiteRun } from "./components/generation/SuiteQualitySummary";
+import { findActiveSavedCase, prioritySavedCases } from "./components/generation/prioritySavedCases";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { browserPopupRedirectResolver, onAuthStateChanged, signInWithPopup, signOut } from "firebase/auth";
 import GlobalAppShell from "./app/GlobalAppShell";
 import { GlobalDestinationPlaceholderPage, ProjectLoadingPage, ProjectOverviewPage, RouteRecoveryPage } from "./app/RoutePages";
@@ -40,7 +53,10 @@ import {
 	TraceabilityMatrixPanel,
 	UseCaseReviewPage,
 } from "./app/workspaceModules";
-import { readSavedCaseLink } from "./app/savedCaseLinks";
+import { readSavedCaseLink, readSavedCaseStep } from "./app/savedCaseLinks";
+import { getSavedFileReportId, readSavedFileReportLink } from "./app/savedFileReportLinks";
+import { getCurrentDeclaredBrowserSetup } from "./app/declaredBrowserSetup";
+import { buildSavedExecutionRunPath, readExecutionFindingsLink } from "./app/executionFindings";
 import {
 	createFirebaseAuthProvider,
 	firebaseAuth,
@@ -57,7 +73,7 @@ import {
 	normalizeAutomationPreview,
 	resolveSelectedExecutableCandidates,
 } from "./components/automation/automationPreview";
-import { ProjectSyncStatus } from "./components/context/ProjectSyncPanel";
+import ProjectSyncPanel, { ProjectSyncStatus } from "./components/context/ProjectSyncPanel";
 import BillingBanner from "./components/layout/BillingBanner";
 import { selectContextualTask } from "./components/projects/contextualTask";
 import SettingsDialog from "./components/settings/SettingsDialog";
@@ -79,7 +95,9 @@ import HomePage from "./pages/HomePage";
 import {
 	GLOBAL_DESTINATIONS,
 	PROJECT_DESTINATIONS,
+	PROJECT_WORKSPACES,
 	buildProjectPath,
+	buildProjectWorkspacePath,
 	getDestinationForLegacyTab,
 	getAdjacentProjectDestination,
 	getLegacyTabForDestination,
@@ -118,6 +136,18 @@ import { buildEmptyUsageSummary, getCurrentUserUsageSummary } from "./utils/usag
 import { buildWorkflowSettingsPayload, getReviewScoreMeta } from "./utils/workflow";
 import "./styles/index.css";
 
+const PROJECT_WORKSPACES_V2 = import.meta.env.VITE_PROJECT_WORKSPACES_V2 === "true";
+const DRAFT_ADMISSION_ENABLED = import.meta.env.VITE_APPROVAL_CONTINUATION_ENABLED === "true";
+const APPROVAL_CONTINUATION_ENABLED = PROJECT_WORKSPACES_V2 && DRAFT_ADMISSION_ENABLED;
+const REQUIREMENT_INTAKE_PATHS = Object.freeze({
+	"requirements.parse": API_CONTRACT_ENDPOINTS.requirementsParse.path,
+	"requirements.refine": API_CONTRACT_ENDPOINTS.requirementsParse.path,
+	"requirements.import.jira": API_CONTRACT_ENDPOINTS.jiraImport.path,
+	"requirements.import.azure_devops": API_CONTRACT_ENDPOINTS.azureDevOpsImport.path,
+});
+const REQUIREMENT_PREVIEW_UNCONFIRMED =
+	"Could not confirm the requirements preview. Check extraction status and review any saved import before retrying.";
+
 const EXPORT_API_PATHS = Object.freeze({
 	csv: API_CONTRACT_ENDPOINTS.exportCsv.path,
 	excel: API_CONTRACT_ENDPOINTS.exportExcel.path,
@@ -134,6 +164,16 @@ const PROJECT_API_PATHS = Object.freeze({
 		API_CONTRACT_ENDPOINTS.projectTestCasesReview.path.replace("{project_id}", encodeURIComponent(projectId)),
 	impactUpdateApply: (projectId) => `/projects/${projectId}/impact-update/apply`,
 });
+
+function savedReviewStatusMessage(review, sharedDraftBusy) {
+	if (review.busy || (!review.statusRead && !review.statusError)) return "Checking saved review status…";
+	if (review.attempt?.state === "interrupted")
+		return "The saved review was interrupted. The provider may already have received the request. Acknowledge and release the attempt before starting another review.";
+	if (review.attempt?.state === "running")
+		return "A saved review is running. Already issued provider requests may finish after cancellation. A cancelled attempt cannot publish a result.";
+	if (sharedDraftBusy) return "Another draft operation is active for this project.";
+	return "Review saved suite resumes assessment of these saved cases and reuses compatible completed review groups.";
+}
 
 const createCancelledOperationError = () => {
 	const error = new Error("Project creation was cancelled because the workspace changed.");
@@ -224,6 +264,15 @@ const getRequirementSourceMetricMeta = (coverageMetrics) => {
 
 const normalizeImpactText = (value) => `${value || ""}`.trim().replace(/\s+/g, " ").toLowerCase();
 
+const contextFormValues = (payload) => ({
+	appLink: payload?.app_link || "",
+	prototypeLink: payload?.prototype_link || "",
+	diagramLinks: (payload?.diagram_links || []).join("; "),
+	imageLinks: (payload?.image_links || []).join("; "),
+	contextNotes: payload?.notes ?? "",
+	selectedArtifactSourceIds: (payload?.grounded_context?.artifact_sources || []).map(({ id }) => id),
+});
+
 const contextSourceInputs = (context) => {
 	const normalizeLink = (link) => {
 		try {
@@ -273,16 +322,59 @@ const estimateChangedRequirementCount = (snapshots) => {
 	return changedCount;
 };
 
+function focusWorkspaceEntry(main) {
+	const path = window.location.pathname;
+	const heading = main.querySelector("h1");
+	const revealHeading = () => {
+		const { top, bottom } = (heading || main).getBoundingClientRect();
+		if (top >= 0 && top < window.innerHeight && (!heading || bottom <= window.innerHeight)) return;
+		main.scrollIntoView({ block: "start", behavior: "instant" });
+	};
+
+	main.focus({ preventScroll: true });
+	revealHeading();
+	// An in-flight keyboard scroll can finish after the route changes.
+	const entry = new AbortController();
+	const stop = () => entry.abort();
+	const options = { signal: entry.signal };
+	document.addEventListener(
+		"scrollend",
+		() => {
+			if (window.location.pathname !== path || document.activeElement !== main) stop();
+			else revealHeading();
+		},
+		options
+	);
+	main.addEventListener("blur", stop, options);
+	for (const event of ["keydown", "pointerdown", "wheel", "popstate"]) {
+		window.addEventListener(event, stop, { ...options, capture: true, passive: true });
+	}
+}
+
 export default function App() {
 	const [isSavingRequirementReview, setIsSavingRequirementReview] = useState(false);
 	const requirementReviewLock = useRef(false);
 	const requirementReviewAttempt = useRef(null);
 	const { activeTab, setActiveTab } = useWorkflowNavigationState();
-	const { route, location, navigate } = useBrowserNavigation();
+	const { route, location, navigate, back } = useBrowserNavigation();
 	const [restoredTraceabilityLocation, setRestoredTraceabilityLocation] = useState(null);
+	const [pendingFindingCitation, setPendingFindingCitation] = useState(null);
 	const savedCaseLink =
 		route.kind === "project" && route.destination === PROJECT_DESTINATIONS.TEST_CASES ? readSavedCaseLink(location.search) : null;
 	const viewingSavedCase = Boolean(savedCaseLink);
+	const savedFileReportLink =
+		route.kind === "project" && route.destination === PROJECT_DESTINATIONS.REPORTS ? readSavedFileReportLink(location.search) : null;
+	const viewingSavedRun =
+		PROJECT_WORKSPACES_V2 &&
+		route.kind === "project" &&
+		route.destination === PROJECT_DESTINATIONS.REPORTS &&
+		!savedFileReportLink &&
+		new URLSearchParams(location.search).has("run");
+	const executionFindingsLink =
+		route.kind === "project" && route.destination === PROJECT_DESTINATIONS.CONTEXT ? readExecutionFindingsLink(location.search) : null;
+	const contextQuery = route.destination === PROJECT_DESTINATIONS.CONTEXT ? new URLSearchParams(location.search) : null;
+	const prerequisiteSearch =
+		!executionFindingsLink && (contextQuery?.has("prerequisite") || contextQuery?.has("setup")) ? location.search : "";
 	const projectRouteRequestRef = useRef(0);
 	const projectCreateRequestRef = useRef(0);
 	const projectListRequestRef = useRef(0);
@@ -294,8 +386,10 @@ export default function App() {
 	const requirementImportControl = useRef(null);
 	const requirementExtractionAttempts = useRef(new Map());
 	const contextAnalysisAttempt = useRef(null);
+	const testingIntentSave = useRef(null);
 	const fileExportAttempts = useRef(new Map());
 	const requirementReviewHeading = useRef(null);
+	const reviewScopeAction = useRef(null);
 	const [requirementSetup, setRequirementSetup] = useState(null);
 	const [requirementFocus, setRequirementFocus] = useState(null);
 	const [requirementReviewRequest, setRequirementReviewRequest] = useState(null);
@@ -303,6 +397,9 @@ export default function App() {
 	const [projectRouteError, setProjectRouteError] = useState("");
 	const [applicationLiveStatus, setApplicationLiveStatus] = useState("");
 	const [authActionError, setAuthActionError] = useState("");
+	const [isAppMenuOpen, setIsAppMenuOpen] = useState(false);
+	const appMenuHeaderRef = useRef(null);
+	const appMenuToggleRef = useRef(null);
 	const { isWorkflowNavCollapsed, isCompactWorkflowNavigation, toggleWorkflowNavCollapsed, closeCompactWorkflowNavigation } =
 		useWorkflowShellLayoutState();
 	const {
@@ -381,17 +478,43 @@ export default function App() {
 		testCaseWorkflowSettings,
 		setTestCaseWorkflowSettings,
 		activeGenerateResultTab: selectedGenerateResultTab,
-		setActiveGenerateResultTab,
+		setActiveGenerateResultTab: setDefaultGenerateResultTab,
 		isGenerating,
 		setIsGenerating,
 		resetTestCaseWorkflowState,
 	} = useTestCaseWorkflowState();
+	const generationTemplate = useMemo(
+		() => ({
+			name: templateName,
+			format: templateFormat,
+			fields: [
+				"id",
+				"title",
+				"description",
+				"priority",
+				"type",
+				"status",
+				"preconditions",
+				"steps",
+				"expected_result",
+				"test_data",
+				"estimated_time",
+				"automation_status",
+				"component",
+				"linked_requirement_ids",
+				"scenario_refs",
+				"source_refs",
+				"tags",
+			],
+		}),
+		[templateName, templateFormat]
+	);
 	const [impactAnalysis, setImpactAnalysis] = useState(null);
 	const [isAnalyzingImpact, setIsAnalyzingImpact] = useState(false);
 	const [savedSuiteReview, setSavedSuiteReview] = useState(null);
 	const savedSuiteReviewRequests = useRef(new Set());
 	const [changedTestCaseIds, setChangedTestCaseIds] = useState(null);
-	const [exportMessage, setExportMessage] = useState("");
+	const [exportResult, setExportResult] = useState(null);
 	const [exportDraftRequiredFor, setExportDraftRequiredFor] = useState(null);
 	const [exportError, setExportError] = useState("");
 	const {
@@ -633,6 +756,18 @@ export default function App() {
 		enabled: route.kind === "project" && route.projectId === currentProjectId,
 		identity: currentUser?.sub || "",
 		apiRequest: (...args) => apiRequest(...args),
+		scopedEnabled: Boolean(
+			APPROVAL_CONTINUATION_ENABLED &&
+			route.workspace === "review" &&
+			route.section === "tests" &&
+			!viewingSavedCase &&
+			route.projectId === currentProjectId &&
+			currentUser?.sub &&
+			currentProject?.owner_user_id === currentUser.sub &&
+			isAuthenticated &&
+			!isVerifyingSession
+		),
+		scopedRequest: (path, options) => apiRequest(path, options, true, { allowGuidanceRecovery: false }),
 		captureScope: captureProjectOperationScope,
 		isCurrent: isProjectOperationCurrent,
 		receiveProject: (data, scope) => {
@@ -645,7 +780,10 @@ export default function App() {
 			}
 		},
 	});
-	const isApplyingImpactUpdate = ["submitting", "applying", "checking", "unreachable"].includes(impactApplication.state);
+	const scopedImpact = impactApplication.scoped;
+	const isApplyingImpactUpdate = Boolean(
+		scopedImpact?.active || ["submitting", "applying", "checking", "unreachable"].includes(impactApplication.state)
+	);
 	const isProjectRequestCurrent = (projectId, { routeRequestId = null, operationScope = null } = {}) => {
 		if (routeRequestId !== null) {
 			const browserRoute = typeof window === "undefined" ? route : parseWorkflowRoute(window.location.pathname);
@@ -656,7 +794,6 @@ export default function App() {
 		return !operationScope || (operationScope.projectId === projectId && isProjectOperationCurrent(operationScope));
 	};
 	syncProjectOperationScope();
-	const hasContextInputs = Boolean(appLink || prototypeLink || diagramLinks.trim() || imageLinks.trim() || contextNotes.trim());
 	const billingEnforcementEnabled = Boolean(billingEntitlements && !billingEntitlements.shadow_mode);
 	const requirementWorkflowLocked = Boolean(
 		billingEnforcementEnabled && billingEntitlements?.account?.plan_tier === "pilot" && billingEntitlements?.requirements?.exhausted
@@ -729,18 +866,94 @@ export default function App() {
 		latestUseCasesHumanReview?.snapshot_id === useCasesStageState.current_snapshot_id &&
 		latestUseCasesHumanReview?.decision === "approve"
 	);
+	const contextRefreshRequired = PROJECT_WORKSPACES_V2 && Boolean(projectStageState.context?.stale);
 	const normalGenerationReady = Boolean(
 		projectStageState.requirements?.current_snapshot_id &&
 		hasApprovedGenerationScope(currentProject) &&
 		!projectStageState.requirements.stale &&
+		!contextRefreshRequired &&
 		(!useCasesStageState.current_snapshot_id || useCasesHumanApproved)
 	);
 	const projectSnapshots = currentProject?.current_snapshots || {};
+	const contextSnapshot = projectSnapshots.context;
+	const savedContextForm = contextFormValues(contextSnapshot?.payload);
+	const contextDraft = useReviewDraft({
+		identity: PROJECT_WORKSPACES_V2 ? currentUser?.sub : "",
+		projectId: currentProjectId,
+		snapshotId: contextRefreshRequired
+			? `${contextSnapshot?.snapshot_id || "empty"}:${projectStageState.requirements?.current_snapshot_id || "empty"}`
+			: contextSnapshot?.snapshot_id || "empty",
+		name: "context-inputs",
+		initialValue: savedContextForm,
+	});
+	const contextDraftChanged = JSON.stringify(contextDraft.value) !== JSON.stringify(savedContextForm);
+	const legacyContextForm = { appLink, prototypeLink, diagramLinks, imageLinks, contextNotes, selectedArtifactSourceIds };
+	const visibleContextForm = PROJECT_WORKSPACES_V2 ? contextDraft.value : legacyContextForm;
+	const hasContextInputs = Object.entries(visibleContextForm).some(
+		([field, value]) => field !== "selectedArtifactSourceIds" && value.trim()
+	);
+	const setContextDraftField = (field) => (next) =>
+		contextDraft.setValue((current) => ({ ...current, [field]: typeof next === "function" ? next(current[field]) : next }));
 	const persistedTestCaseCount = projectSnapshots.test_cases?.payload?.test_cases?.length || 0;
 	const hasExistingTestCaseBaseline = Boolean(testCases.length || persistedTestCaseCount || projectSnapshots.test_cases);
 	const impactStageState = projectStageState.impact_analysis || {};
 	const testCaseStageState = projectStageState.test_cases || {};
 	const savedSuite = projectSnapshots.test_cases;
+	const canResumeReviewView =
+		PROJECT_WORKSPACES_V2 &&
+		currentProjectId === route.projectId &&
+		savedSuite?.snapshot_id &&
+		savedSuite.snapshot_id === testCaseStageState.current_snapshot_id &&
+		!testCaseStageState.stale;
+	const reviewFindingsSuite =
+		route.workspace === "review" && canResumeReviewView && savedSuite.project_id === currentProjectId && persistedTestCaseCount > 0
+			? savedSuite
+			: null;
+	const reviewFindingsRequest =
+		PROJECT_WORKSPACES_V2 && route.workspace === "review" && route.section === "tests" && !viewingSavedCase
+			? new URLSearchParams(location.search).getAll("findings")
+			: [];
+	const viewingQueuedFindings =
+		reviewFindingsSuite && reviewFindingsRequest.length === 1 && reviewFindingsRequest[0] === reviewFindingsSuite.snapshot_id;
+	const reviewView = useReviewDraft({
+		identity: canResumeReviewView ? currentUser?.sub : "",
+		projectId: currentProjectId,
+		snapshotId: savedSuite?.snapshot_id || "empty",
+		name: "test-review-view",
+		initialValue: null,
+	});
+	const resumedResultTab = ["test-cases", "traceability", "improve"].includes(reviewView.value) ? reviewView.value : null;
+	const setActiveGenerateResultTab = (tab) => {
+		if (viewingQueuedFindings && tab !== "improve") {
+			const query = new URLSearchParams(location.search);
+			query.delete("findings");
+			navigate(`${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`, { replace: true, state: location.state });
+		}
+		setDefaultGenerateResultTab(tab);
+		if (canResumeReviewView) reviewView.setValue(tab);
+	};
+	const [priorityCaseState, setPriorityCaseState] = useState(null);
+	const caseEntryState = priorityCaseState?.location === location ? priorityCaseState : null;
+	const requestedPriorityCase = location.state?.priorityTestCase;
+	const priorityCase =
+		APPROVAL_CONTINUATION_ENABLED &&
+		!caseEntryState?.dismissed &&
+		!viewingSavedCase &&
+		route.kind === "project" &&
+		route.destination === PROJECT_DESTINATIONS.TEST_CASES &&
+		currentProjectId === route.projectId &&
+		currentUser?.sub &&
+		requestedPriorityCase?.identity === currentUser.sub &&
+		requestedPriorityCase.projectId === currentProjectId &&
+		requestedPriorityCase.snapshotId === savedSuite?.snapshot_id &&
+		savedSuite?.project_id === currentProjectId &&
+		testCaseStageState.current_snapshot_id === savedSuite.snapshot_id &&
+		!testCaseStageState.stale
+			? findActiveSavedCase(savedSuite, requestedPriorityCase.caseId)
+			: null;
+	const openingPriorityCase = Boolean(priorityCase && !caseEntryState?.opened);
+	const keepPriorityCaseFocus = useRef(false);
+	keepPriorityCaseFocus.current = Boolean(priorityCase);
 	const traceabilityCase =
 		restoredTraceabilityLocation !== location &&
 		!viewingSavedCase &&
@@ -752,21 +965,126 @@ export default function App() {
 		traceabilityCase && snapshotId && traceabilityCase.projectId === projectId && traceabilityCase.snapshotId === snapshotId;
 	const traceabilityReturn =
 		currentProjectId === route.projectId && isTraceabilityReturn(currentProjectId, savedSuite?.snapshot_id) ? traceabilityCase : null;
-	const activeGenerateResultTab = traceabilityReturn ? "traceability" : selectedGenerateResultTab;
+	const locationPath = `${location.pathname}${location.search}${location.hash}`;
+	const findingCitation = location.state?.findingCitation;
+	const sameFindingSuite =
+		PROJECT_WORKSPACES_V2 &&
+		route.destination === PROJECT_DESTINATIONS.TEST_CASES &&
+		currentProjectId === route.projectId &&
+		currentUser?.sub &&
+		findingCitation?.identity === currentUser.sub &&
+		savedSuite?.snapshot_id &&
+		findingCitation.snapshotId === savedSuite.snapshot_id;
+	const openedFindingCitation = sameFindingSuite && viewingSavedCase && findingCitation.path === locationPath ? findingCitation : null;
+	const findingCitationReturn =
+		sameFindingSuite &&
+		!viewingSavedCase &&
+		findingCitation.origin === locationPath &&
+		pendingFindingCitation?.identity === findingCitation.identity &&
+		pendingFindingCitation.path === findingCitation.path &&
+		pendingFindingCitation.key === findingCitation.key
+			? findingCitation
+			: null;
+	useEffect(() => {
+		if (!findingCitationReturn) setPendingFindingCitation(openedFindingCitation);
+	}, [openedFindingCitation, findingCitationReturn]);
+	const reportCase = location.state?.reportCase;
+	const openedReportCase =
+		viewingSavedCase &&
+		currentUser?.sub &&
+		reportCase?.accountId === currentUser.sub &&
+		reportCase.projectId === route.projectId &&
+		reportCase.suiteId === savedCaseLink.snapshotId &&
+		reportCase.caseId === savedCaseLink.caseId;
+	const activeGenerateResultTab =
+		findingCitationReturn || viewingQueuedFindings
+			? "improve"
+			: openingPriorityCase
+				? "test-cases"
+				: traceabilityReturn
+					? "traceability"
+					: (resumedResultTab ?? selectedGenerateResultTab);
 	const savedSuiteReviewKey = JSON.stringify([currentUser?.sub, currentProjectId, savedSuite?.snapshot_id, currentProjectRevision]);
-	const savedSuiteReviewPending =
-		persistedTestCaseCount > 0 &&
-		(savedSuite?.metadata?.review_retry_available === true ||
-			["impact.update.apply", "testcases.refine", "quality.feedback.apply"].includes(savedSuite?.operation)) &&
-		savedSuite?.payload?.substantive_assessment?.status === "unknown";
+	const syncDraftSuite = ["project.sync.draft", "project.sync.rebind"].includes(savedSuite?.operation);
+	const showSyncDraftReview = Boolean(
+		APPROVAL_CONTINUATION_ENABLED &&
+		syncDraftSuite &&
+		currentUser?.sub &&
+		currentProject?.owner_user_id === currentUser.sub &&
+		savedSuite.project_id === currentProjectId &&
+		savedSuite.snapshot_id &&
+		savedSuite.snapshot_id === testCaseStageState.current_snapshot_id
+	);
+	const syncDraftPlanId = savedSuite?.source_snapshot_id;
+	const currentScenarioSnapshotId = projectSnapshots.use_cases?.snapshot_id;
+	const syncDraftMatchesPlan = Boolean(
+		syncDraftPlanId &&
+		syncDraftPlanId === currentScenarioSnapshotId &&
+		syncDraftPlanId === useCasesStageState.current_snapshot_id &&
+		!useCasesStageState.stale
+	);
+	const syncChange = currentProject?.project_sync;
+	const materialSync =
+		APPROVAL_CONTINUATION_ENABLED &&
+		(currentProject?.material_requirements_review_required === true || currentProject?.material_scope_pending_rebind === true);
+	const reboundSyncPlan = APPROVAL_CONTINUATION_ENABLED && projectSnapshots.use_cases?.operation === "project.sync.rebind";
+	const materialSyncRebindRequired = materialSync && (!reboundSyncPlan || useCasesStageState.stale);
+	const syncDraftChangeId = savedSuite?.metadata?.change_id;
+	const syncDraftSuperseded =
+		showSyncDraftReview &&
+		(testCaseStageState.stale ||
+			syncChange?.status === "superseded" ||
+			(syncDraftChangeId && syncChange?.id && syncDraftChangeId !== syncChange.id) ||
+			(syncDraftPlanId && currentScenarioSnapshotId && !syncDraftMatchesPlan));
+	const approvedGenerationScopeReady = hasApprovedGenerationScope(currentProject);
+	const syncDraftNeedsScenarioApproval =
+		showSyncDraftReview && !syncDraftSuperseded && syncDraftMatchesPlan && approvedGenerationScopeReady && !useCasesHumanApproved;
+	const syncDraftReviewReady =
+		showSyncDraftReview &&
+		!syncDraftSuperseded &&
+		syncDraftMatchesPlan &&
+		approvedGenerationScopeReady &&
+		useCasesHumanApproved &&
+		savedSuite.metadata?.review_retry_available === true;
+	const exactSavedSuiteId =
+		route.projectId === currentProjectId && savedSuite?.snapshot_id === testCaseStageState.current_snapshot_id
+			? savedSuite?.snapshot_id
+			: null;
+	const exactSuiteQuality =
+		exactSavedSuiteId && currentProject?.suite_quality?.suite_snapshot_id === exactSavedSuiteId ? currentProject.suite_quality : null;
+	const savedSuiteSourcesStale = Boolean(testCaseStageState.stale || exactSuiteQuality?.source_freshness === "stale");
+	const currentSuiteSnapshotId = PROJECT_WORKSPACES_V2 ? exactSavedSuiteId : null;
+	const suiteQuality = PROJECT_WORKSPACES_V2 ? exactSuiteQuality : null;
+	const savedProofNeedsReassessment = exactSuiteQuality?.reason_codes?.includes("design_reassessment_required");
+	const savedDesignNeedsDraft =
+		savedProofNeedsReassessment ||
+		exactSuiteQuality?.reason_codes?.includes("design_proof_unverified") ||
+		(exactSuiteQuality?.source_freshness === "current" && ["incomplete", "unknown"].includes(exactSuiteQuality.design_status));
+	const reassessSavedProof = APPROVAL_CONTINUATION_ENABLED && PROJECT_WORKSPACES_V2 && savedProofNeedsReassessment;
+	const pendingStoredReview =
+		savedSuite?.payload?.substantive_assessment?.status === "unknown" &&
+		(syncDraftSuite
+			? syncDraftReviewReady
+			: savedSuite?.operation === "testcases.repair"
+				? APPROVAL_CONTINUATION_ENABLED && !testCaseStageState.stale
+				: savedSuite?.metadata?.review_retry_available === true ||
+					["impact.update.apply", "testcases.refine", "quality.feedback.apply"].includes(savedSuite?.operation));
+	const savedSuiteReviewPending = persistedTestCaseCount > 0 && (reassessSavedProof || pendingStoredReview);
+
 	const savedSuiteInputsReady =
 		currentProject?.status === "active" &&
-		hasApprovedGenerationScope(currentProject) &&
+		approvedGenerationScopeReady &&
 		useCasesHumanApproved &&
 		(!testCaseStageState.stale || savedSuite?.operation === "quality.feedback.apply");
 	const savedSuiteReviewState = savedSuiteReview?.key === savedSuiteReviewKey ? savedSuiteReview : null;
-	const savedSuiteReviewed = savedSuite?.operation === "test_cases.review" && !testCaseStageState.stale;
-	const savedSuiteReviewDisabled =
+	const savedSuiteReviewed = savedSuite?.operation === "test_cases.review" && !testCaseStageState.stale && !reassessSavedProof;
+	const syncSuiteReviewSaved =
+		APPROVAL_CONTINUATION_ENABLED &&
+		savedSuiteReviewed &&
+		savedSuite.snapshot_id === testCaseStageState.current_snapshot_id &&
+		savedSuite.metadata?.sync_review_binding?.test_cases_snapshot_id === savedSuite.source_snapshot_id &&
+		Boolean(savedSuite.source_snapshot_id);
+	const savedSuiteReviewUnavailable =
 		!savedSuiteInputsReady || authActionDisabled || isGenerating || isApplyingImpactUpdate || isAnalyzingImpact || isRunningExecution;
 	const testCaseFindings = improvementFindings(testCaseReview, substantiveAssessment);
 	const testCasesNeedSetup =
@@ -785,9 +1103,27 @@ export default function App() {
 		estimatedImpactChangedRequirementCount;
 	const impactRecommendationCounts = impactAnalysis?.summary?.recommendation_counts || {};
 	const impactRecommendations = impactAnalysis?.recommendations || [];
-	const acceptedImpactRecommendationIds =
-		impactApplication.operation?.accepted_recommendation_ids ||
-		impactRecommendations.filter((recommendation) => recommendation.accepted).map((recommendation) => recommendation.recommendation_id);
+	const impactAnalysisId = projectSnapshots.impact_analysis?.snapshot_id;
+	const scopedImpactSelection = useReviewDraft({
+		identity: scopedImpact ? currentUser?.sub : "",
+		projectId: currentProjectId,
+		snapshotId: impactAnalysisId || "no-analysis",
+		name: "scoped-impact-selection",
+		initialValue: [],
+	});
+	const isImpactRecommendationSelectable = (item) =>
+		scopedImpact
+			? scopedImpact.selectable.has(item.recommendation_id)
+			: !impactApplication.providerRestricted || !["add", "update"].includes(item.action);
+	const acceptedImpactRecommendationIds = scopedImpact
+		? scopedImpact.boundSelection || (Array.isArray(scopedImpactSelection.value) ? scopedImpactSelection.value : [])
+		: impactApplication.operation?.accepted_recommendation_ids ||
+			impactRecommendations.filter((item) => item.accepted && isImpactRecommendationSelectable(item)).map((item) => item.recommendation_id);
+	const impactRecommendationsForApplication =
+		scopedImpact || impactApplication.providerRestricted
+			? impactRecommendations.map((item) => ({ ...item, accepted: acceptedImpactRecommendationIds.includes(item.recommendation_id) }))
+			: impactRecommendations;
+
 	const impactChangedItems = impactAnalysis?.changed_items || [];
 	const impactApplyBlockedByStageApproval = impactChangedItems.some((item) => {
 		if (!["added", "modified"].includes(item.change_type)) return false;
@@ -801,17 +1137,26 @@ export default function App() {
 		impactApplyBlockedByStageApproval ||
 		impactChangedItems.some((item) => ["added", "modified"].includes(item.change_type) && !item.approved)
 	);
-	const canAnalyzeImpact = Boolean(currentProjectId && hasExistingTestCaseBaseline && (upstreamChangedForImpact || generationTasks.length));
+	const canAnalyzeImpact = Boolean(
+		currentProjectId && hasExistingTestCaseBaseline && (upstreamChangedForImpact || generationTasks.length) && !scopedImpact?.active
+	);
 	const canApplyImpactUpdate = Boolean(
 		currentProjectId &&
 		impactAnalysis &&
 		!impactApplyBlockedByApproval &&
 		acceptedImpactRecommendationIds.length > 0 &&
+		(!scopedImpact || (scopedImpact.canApply && scopedImpact.validSelection(acceptedImpactRecommendationIds))) &&
+		(!impactApplication.providerRestricted ||
+			impactRecommendations.every(
+				(item) => !acceptedImpactRecommendationIds.includes(item.recommendation_id) || isImpactRecommendationSelectable(item)
+			)) &&
 		!isApplyingImpactUpdate &&
 		["ready", "failed"].includes(impactApplication.state)
 	);
 	const requirementReviewMeta = getReviewScoreMeta(requirementReview);
 	const [selectedTestCaseId, setSelectedTestCaseId] = useState(null);
+	const selectedPriorityCaseExpired =
+		caseEntryState?.opened && !caseEntryState.dismissed && requestedPriorityCase?.caseId === selectedTestCaseId && !priorityCase;
 	const [findingCaseSelection, setFindingCaseSelection] = useState(null);
 	const [reviewCaseScope, setReviewCaseScope] = useState(null);
 
@@ -822,33 +1167,71 @@ export default function App() {
 		name: "pasted-requirements",
 		initialValue: "",
 	});
-	const [reportedCase, setReportedCase] = useState(null);
 	const sourceCaseSnapshot = `${currentProjectId}:${currentProject?.current_snapshots?.test_cases?.snapshot_id || "draft"}`;
+	const findingCaseEntry =
+		findingCaseSelection?.source === sourceCaseSnapshot && findingCaseSelection.identity === currentUser?.sub ? findingCaseSelection : null;
+	const [reportEntry, setReportEntry] = useState(null);
+	const reportedCase =
+		reportEntry?.source === sourceCaseSnapshot && reportEntry.identity === currentUser?.sub ? reportEntry.testCase : null;
+	const clearReport = (caseId) =>
+		setReportEntry((current) =>
+			current?.source === sourceCaseSnapshot && current.identity === currentUser?.sub && (!caseId || current.testCase.id === caseId)
+				? null
+				: current
+		);
+	const [selectedRepairReader, setSelectedRepairReader] = useState(null);
+	const readSelectedRepairCase = useCallback(
+		(caseId) => {
+			setSelectedRepairReader({ source: sourceCaseSnapshot, identity: currentUser?.sub, caseId });
+		},
+		[sourceCaseSnapshot, currentUser?.sub]
+	);
 	const activeReviewCaseScope = reviewCaseScope?.snapshot === sourceCaseSnapshot ? reviewCaseScope : null;
 	const focusResultContent = useRef(false);
 	const [improveMountedScope, setImproveMountedScope] = useState(null);
+	const focusQueuedFindings = useEffectEvent(() => {
+		if (!findingCitationReturn) document.getElementById("generate-result-panel")?.focus();
+	});
+	useEffect(() => {
+		if (viewingQueuedFindings && activeTab === 3 && projectRouteStatus === "ready") focusQueuedFindings();
+	}, [viewingQueuedFindings, activeTab, projectRouteStatus, location]);
 	useEffect(() => {
 		if (activeTab === 3 && activeGenerateResultTab === "improve") setImproveMountedScope(sourceCaseSnapshot);
 	}, [activeTab, activeGenerateResultTab, sourceCaseSnapshot]);
 	useEffect(() => {
 		setSelectedTestCaseId(null);
 		setFindingCaseSelection(null);
-		setReportedCase(null);
+		setReportEntry(null);
 		setChangedTestCaseIds(null);
 		setReviewCaseScope(null);
 	}, [sourceCaseSnapshot]);
 	useEffect(() => {
 		if (focusResultContent.current) {
-			document.getElementById("generate-result-panel")?.focus();
+			if (!openingPriorityCase) document.getElementById("generate-result-panel")?.focus();
 			focusResultContent.current = false;
 		}
-	}, [activeGenerateResultTab]);
+	}, [activeGenerateResultTab, openingPriorityCase]);
+	const dismissPriorityCase = () => {
+		if (priorityCase) setPriorityCaseState({ location, opened: true, dismissed: true });
+	};
+	const finishPriorityCaseEntry = () => {
+		if (!priorityCase) return;
+		setSelectedTestCaseId(priorityCase.id);
+		setActiveGenerateResultTab("test-cases");
+		setPriorityCaseState({ location, opened: true });
+	};
 	const openCaseResults = (id = null, group = null, { fromFinding = false } = {}) => {
-		setSelectedTestCaseId(id);
-		setFindingCaseSelection(fromFinding ? { id, source: sourceCaseSnapshot } : null);
-		setReviewCaseScope(group ? { ...group, snapshot: sourceCaseSnapshot } : null);
-		if (activeGenerateResultTab === "test-cases") document.getElementById("generate-result-panel")?.focus();
-		else focusResultContent.current = true;
+		dismissPriorityCase();
+		const temporary = fromFinding && trustedRepairOnly;
+		setFindingCaseSelection(
+			id && (fromFinding || group) ? { id, source: sourceCaseSnapshot, identity: currentUser?.sub, temporary } : null
+		);
+		if (!temporary) {
+			setSelectedTestCaseId(id);
+			setReviewCaseScope(group ? { ...group, snapshot: sourceCaseSnapshot } : null);
+			if (activeGenerateResultTab === "test-cases") document.getElementById("generate-result-panel")?.focus();
+			else focusResultContent.current = true;
+		}
 		setActiveGenerateResultTab("test-cases");
 	};
 	const testCaseReviewMeta = getReviewScoreMeta(testCaseReview);
@@ -962,7 +1345,7 @@ export default function App() {
 		resetExecutionWorkflowState();
 	};
 
-	const saveRequirementReviews = async (reviews) => {
+	const saveRequirementReviews = async (reviews, { prepareScenarios = false } = {}) => {
 		if (requirementReviewLock.current) return;
 		const operationScope = captureProjectOperationScope();
 		if (!operationScope || reviews.length === 0) return;
@@ -973,22 +1356,50 @@ export default function App() {
 			review_status: r.review_status,
 			quality_flags: r.quality_flags || [],
 		}));
-		const fingerprint = JSON.stringify([operationScope.projectId, currentProjectRevision, changes]);
-		if (requirementReviewAttempt.current?.fingerprint !== fingerprint)
-			requirementReviewAttempt.current = { fingerprint, key: createRequestId() };
+		const fingerprint = JSON.stringify([operationScope.projectId, currentProjectRevision, changes, prepareScenarios]);
+		if (requirementReviewAttempt.current?.fingerprint !== fingerprint) {
+			const prior = prepareScenarios ? approvalContinuation.pendingRequest : null;
+			requirementReviewAttempt.current = { fingerprint, key: prior?.fingerprint === fingerprint ? prior.requestId : createRequestId() };
+		}
+		const { key } = requirementReviewAttempt.current;
+		const projectSegment = encodeURIComponent(operationScope.projectId);
+		const path = prepareScenarios
+			? API_CONTRACT_ENDPOINTS.approveAndPrepareScenarios.path.replace("{project_id}", projectSegment)
+			: `/projects/${projectSegment}/requirements/reviews`;
+		if (prepareScenarios) approvalContinuation.begin({ requestId: key, fingerprint, baseRevision: currentProjectRevision });
 		try {
-			const res = await apiRequest(`/projects/${operationScope.projectId}/requirements/reviews`, {
-				method: "PATCH",
-				headers: { "Content-Type": "application/json" },
+			const res = await apiRequest(path, {
+				method: prepareScenarios ? API_CONTRACT_ENDPOINTS.approveAndPrepareScenarios.method : "PATCH",
+				headers: { "Content-Type": "application/json", ...(prepareScenarios ? { "X-Request-ID": key } : {}) },
 				body: JSON.stringify({
 					base_project_revision: currentProjectRevision,
-					idempotency_key: requirementReviewAttempt.current.key,
+					idempotency_key: key,
 					reviews: changes,
 				}),
 			});
-			if (!res.ok) throw new Error(await parseApiError(res, "Could not save requirement reviews"));
-			const project = await res.json();
+			if (!res.ok) {
+				if (prepareScenarios) {
+					const conflict =
+						res.status === 409
+							? await res
+									.clone()
+									.json()
+									.catch(() => null)
+							: null;
+					const staleRevision = conflict?.detail?.code === "stale_import" && Number.isInteger(conflict.detail.latest_revision);
+					if (res.status < 500 && (res.status !== 409 || staleRevision)) approvalContinuation.clearPending(key);
+					if (staleRevision && isProjectOperationCurrent(operationScope)) {
+						requirementReviewAttempt.current = null;
+						void refreshCurrentProject({ hydrate: true, operationScope });
+						throw new Error("The project changed before this approval could be saved. The current scope is being reloaded.");
+					}
+				}
+				throw new Error(await parseApiError(res, "Could not save requirement reviews"));
+			}
+			const data = await res.json();
 			if (!isProjectOperationCurrent(operationScope)) return;
+			const project = prepareScenarios ? data.project : data;
+			if (prepareScenarios) approvalContinuation.accept(data, key);
 			requirementReviewAttempt.current = null;
 			if (!isLatestProjectRevision(project.project_id, project.current_revision)) return;
 			recordProjectRevision(project.project_id, project.current_revision);
@@ -1019,7 +1430,10 @@ export default function App() {
 				})
 		);
 
-	const buildContextPayload = (requirementsOverride = requirements) => {
+	const buildContextPayload = (requirementsOverride = requirements, { saveInputs = false } = {}) => {
+		const { appLink, prototypeLink, diagramLinks, imageLinks, contextNotes, selectedArtifactSourceIds } =
+			PROJECT_WORKSPACES_V2 && !saveInputs ? savedContextForm : visibleContextForm;
+		const context = PROJECT_WORKSPACES_V2 ? contextSnapshot?.payload : enrichedContext;
 		const baseContext = {
 			requirements: requirementsOverride,
 			app_link: appLink || null,
@@ -1037,18 +1451,17 @@ export default function App() {
 						.filter(Boolean)
 				: null,
 			notes: contextNotes || null,
-			execution_prerequisites:
-				enrichedContext?.execution_prerequisites || currentProject?.current_snapshots?.context?.payload?.execution_prerequisites || [],
+			execution_prerequisites: context?.execution_prerequisites || contextSnapshot?.payload?.execution_prerequisites || [],
 			project_id: currentProjectId || null,
 			base_project_revision: currentProjectRevision,
 		};
 
-		if (!enrichedContext?.grounded_context) {
+		if (!context?.grounded_context || (PROJECT_WORKSPACES_V2 && projectStageState.context?.stale)) {
 			return { ...baseContext, grounded_context: null };
 		}
 
 		const selectedIds = new Set(selectedArtifactSourceIds);
-		const groundedContext = enrichedContext.grounded_context;
+		const groundedContext = context.grounded_context;
 		return {
 			...baseContext,
 			grounded_context: {
@@ -1521,7 +1934,7 @@ export default function App() {
 			scope: knowledgeScope,
 			[stage]: { guidance: data.guidance, knowledge_suggestion: data.knowledge_suggestion },
 		}));
-	const apiRequest = async (path, options = {}, authRequired = true) => {
+	const apiRequest = async (path, options = {}, authRequired = true, { allowGuidanceRecovery = true } = {}) => {
 		const headers = ensureRequestIdHeader(options.headers || {});
 
 		if (authRequired) {
@@ -1555,7 +1968,7 @@ export default function App() {
 								.catch(() => ({}))
 						).detail
 					: null;
-			if (detail?.code !== "knowledge_unavailable" || !detail.can_bypass) return res;
+			if (!allowGuidanceRecovery || detail?.code !== "knowledge_unavailable" || !detail.can_bypass) return res;
 			const choice = await guidanceRecovery.decide(knowledgeScope);
 			if (choice === "cancel") throw new Error("Generation cancelled before model execution.");
 			if (choice === "bypass") headers["X-Knowledge-Bypass"] = "true";
@@ -1580,15 +1993,39 @@ export default function App() {
 		identity: currentUser?.sub || "",
 	});
 	const previousWorkspaceRouteRef = useRef({ kind: route.kind, destination: route.destination });
-	const routeFocusKey = `${route.kind}:${route.projectId || ""}:${route.destination || ""}`;
+	const routeFocusKey = PROJECT_WORKSPACES_V2
+		? `${route.kind}:${route.projectId || ""}:${route.workspace || ""}:${route.section || route.destination || ""}`
+		: `${route.kind}:${route.projectId || ""}:${route.destination || ""}`;
 	const previousRouteFocusKeyRef = useRef(routeFocusKey);
 	const pendingRouteFocusRef = useRef(false);
+	const workspaceEntryPathRef = useRef(null);
+	const navigateWorkspace = useCallback(
+		(path, options) => {
+			workspaceEntryPathRef.current = path === window.location.pathname ? null : path;
+			navigate(path, options);
+		},
+		[navigate]
+	);
 	const focusPendingRoute = useCallback((replacingFocusedLoader = false) => {
 		if (!replacingFocusedLoader && !pendingRouteFocusRef.current) return;
 		const main = document.getElementById("main-content");
 		if (!main || main.dataset.workspaceModulePending) return;
-		if (document.activeElement === main) main.blur();
-		main.focus();
+		const active = document.activeElement;
+		const caseFocus = keepPriorityCaseFocus.current && active?.closest("#selected-test-case");
+		const evidenceFocus =
+			active?.matches(
+				"[id^='saved-case-step-'], #quality-feedback-heading, #saved-file-report-heading, [data-saved-report-case], [data-run-case-result], [data-finding-citation], [data-review-findings-entry]"
+			) && main.contains(active);
+		const refreshDialogFocus = document.activeElement?.closest(".scoped-scenario-refresh-dialog");
+		if (!evidenceFocus && !refreshDialogFocus && (!caseFocus || !main.contains(caseFocus))) {
+			if (document.activeElement === main) main.blur();
+			if (workspaceEntryPathRef.current === window.location.pathname) {
+				focusWorkspaceEntry(main);
+			} else {
+				main.focus();
+			}
+		}
+		workspaceEntryPathRef.current = null;
 		pendingRouteFocusRef.current = false;
 	}, []);
 
@@ -1603,7 +2040,7 @@ export default function App() {
 			: normalizedPreview;
 		setExecutionPreview(nextPreview);
 		setSelectedExecutionCandidateIds(
-			selectedCandidateIds === null
+			selectedCandidateIds === null && !PROJECT_WORKSPACES_V2
 				? getDefaultSelectedCandidateIds(nextPreview)
 				: resolveSelectedExecutableCandidates(nextPreview, selectedCandidateIds).map((candidate) => candidate.id)
 		);
@@ -1638,6 +2075,7 @@ export default function App() {
 			pendingRouteFocusRef.current = true;
 		}
 		if (!pendingRouteFocusRef.current) {
+			workspaceEntryPathRef.current = null;
 			return undefined;
 		}
 		if (route.kind === "project" && ["idle", "loading"].includes(projectRouteStatus)) {
@@ -1645,7 +2083,7 @@ export default function App() {
 		}
 		const focusFrame = window.requestAnimationFrame(() => focusPendingRoute());
 		return () => window.cancelAnimationFrame(focusFrame);
-	}, [focusPendingRoute, projectRouteStatus, route.kind, routeFocusKey]);
+	}, [focusPendingRoute, location.pathname, projectRouteStatus, route.kind, routeFocusKey]);
 
 	const hydrateProjectWorkflow = (project) => {
 		invalidateExecutionPreviewRequest();
@@ -1711,11 +2149,13 @@ export default function App() {
 		setAppliedTestCaseWorkflowSettings(generationPayload.workflow_settings || useCases.workflow_settings || null);
 		setTestCaseIterationHistory(generationPayload.iteration_history || []);
 		setImpactAnalysis(impactPayload || generationPayload.impact_analysis || null);
-		if (!isTraceabilityReturn(project?.project_id, snapshots.test_cases?.snapshot_id)) {
-			setActiveGenerateResultTab(chooseGenerateResultTab(hydratedGenerationPayload));
+		const keepsPriorityCase =
+			priorityCase && project?.project_id === currentProjectId && snapshots.test_cases?.snapshot_id === savedSuite?.snapshot_id;
+		if (!keepsPriorityCase && !isTraceabilityReturn(project?.project_id, snapshots.test_cases?.snapshot_id)) {
+			setDefaultGenerateResultTab(chooseGenerateResultTab(hydratedGenerationPayload));
 		}
 		resetExportWorkflowState();
-		setExportMessage("");
+		setExportResult(null);
 		setExportError("");
 
 		setExecutionTargetBaseUrl(executionPayload?.target_base_url || "");
@@ -1964,6 +2404,177 @@ export default function App() {
 		return openProject(operationScope.projectId, { hydrate, silent: true, operationScope });
 	};
 
+	const repairReviewRoute = Boolean(
+		APPROVAL_CONTINUATION_ENABLED &&
+		route.workspace === "review" &&
+		route.section === "tests" &&
+		!viewingSavedCase &&
+		route.projectId === currentProjectId &&
+		currentUser?.sub &&
+		currentProject?.owner_user_id === currentUser.sub &&
+		isAuthenticated &&
+		!isVerifyingSession
+	);
+	const repairSnapshotId =
+		savedSuite?.project_id === currentProjectId && testCaseStageState.current_snapshot_id === savedSuite?.snapshot_id
+			? savedSuite?.snapshot_id
+			: null;
+	const repairReaderCaseId =
+		repairSnapshotId && selectedRepairReader?.source === sourceCaseSnapshot && selectedRepairReader?.identity === currentUser?.sub
+			? selectedRepairReader.caseId
+			: null;
+	const repairReaderVersionId = repairReaderCaseId ? findActiveSavedCase(savedSuite, repairReaderCaseId)?.artifact_version_id : null;
+	const selectedRepair = useSelectedCaseRepair({
+		enabled: repairReviewRoute,
+		identity: currentUser?.sub,
+		projectId: currentProjectId,
+		snapshotId: repairSnapshotId,
+		caseId: repairReaderCaseId,
+		caseVersionId: repairReaderVersionId,
+		revision: currentProjectRevision,
+		request: (path, options) => apiRequest(path, options, true, { allowGuidanceRecovery: false }),
+		readProject: () => {
+			const operationScope = captureProjectOperationScope();
+			if (operationScope?.projectId !== currentProjectId || operationScope?.userId !== currentUser?.sub) return null;
+			return refreshCurrentProject({ hydrate: "if-changed", operationScope });
+		},
+	});
+
+	const canRecoverScenarioRefresh = Boolean(
+		APPROVAL_CONTINUATION_ENABLED &&
+		route.workspace === "review" &&
+		["scope", "scenarios"].includes(route.section) &&
+		route.projectId === currentProjectId &&
+		currentUser?.sub &&
+		currentProject?.owner_user_id === currentUser.sub &&
+		isAuthenticated &&
+		!isVerifyingSession
+	);
+	const savedScenarioId = projectSnapshots.use_cases?.snapshot_id;
+	const scenarioRefreshPredecessor =
+		canRecoverScenarioRefresh &&
+		!materialSyncRebindRequired &&
+		savedScenarioId &&
+		useCasesStageState.current_snapshot_id === savedScenarioId &&
+		useCasesStageState.stale &&
+		useCasesStageState.approved &&
+		latestUseCasesHumanReview?.snapshot_id === savedScenarioId &&
+		latestUseCasesHumanReview.decision === "approve" &&
+		savedSuite?.snapshot_id &&
+		testCaseStageState.current_snapshot_id === savedSuite.snapshot_id &&
+		testCaseStageState.stale
+			? savedScenarioId
+			: null;
+	const scenarioRefresh = useScopedScenarioRefresh({
+		enabled: canRecoverScenarioRefresh,
+		identity: currentUser?.sub,
+		project: currentProject,
+		predecessorId: scenarioRefreshPredecessor,
+		request: (path, options) => apiRequest(path, options, true, { allowGuidanceRecovery: false }),
+		readProject: () => {
+			const operationScope = captureProjectOperationScope();
+			if (operationScope?.projectId !== currentProjectId || operationScope?.userId !== currentUser?.sub) return null;
+			return refreshCurrentProject({ hydrate: "if-changed", operationScope });
+		},
+	});
+	const savedPlanSnapshot = projectSnapshots.use_cases;
+	const savedPlanSnapshotId =
+		APPROVAL_CONTINUATION_ENABLED &&
+		route.workspace === "review" &&
+		route.projectId === currentProjectId &&
+		currentProject?.status === "active" &&
+		currentProject.owner_user_id === currentUser?.sub &&
+		useCasesHumanApproved &&
+		savedPlanSnapshot?.operation === "use_cases.generate" &&
+		savedPlanSnapshot.snapshot_id === useCasesStageState.current_snapshot_id &&
+		!savedPlanSnapshot.metadata?.use_case_refresh &&
+		!savedSuite &&
+		!testCaseStageState.current_snapshot_id
+			? savedPlanSnapshot.snapshot_id
+			: null;
+	const approvalContinuation = useApprovalContinuation({
+		enabled:
+			APPROVAL_CONTINUATION_ENABLED &&
+			route.workspace === "review" &&
+			Boolean(currentUser?.sub) &&
+			route.projectId === currentProjectId &&
+			isAuthenticated &&
+			!isVerifyingSession,
+		projectId: currentProjectId,
+		projectRevision: currentProjectRevision,
+		identity: currentUser?.sub || "",
+		request: (path, options) => apiRequest(path, options, true, { allowGuidanceRecovery: false }),
+		savedPlanSnapshotId,
+	});
+	const savedReview = approvalContinuation.savedReview;
+	const currentBudgetBlocker = approvalContinuation.currentBudgetBlocker;
+	const budgetStopsStage = (stage, snapshotId) =>
+		Boolean(
+			snapshotId &&
+			((currentBudgetBlocker?.stage === stage &&
+				currentBudgetBlocker.source_snapshot_id === snapshotId &&
+				currentBudgetBlocker.project_revision === currentProjectRevision) ||
+				approvalContinuation.runs.some(
+					(run) =>
+						run.stage === stage &&
+						run.source_snapshot_id === snapshotId &&
+						run.state === "failed" &&
+						["journey_run_budget_exhausted", "journey_run_budget_unavailable"].includes(run.reason)
+				))
+		);
+	const savedPlanGeneration = approvalContinuation.savedPlanGeneration;
+	const replacesLegacyGeneration = Boolean(
+		savedPlanSnapshotId &&
+		(!savedReview.statusRead || savedReview.enabled || approvalContinuation.available) &&
+		!approvalContinuation.runs.some((run) => run.stage === "prepare_scenarios" && run.result_snapshot_id === savedPlanSnapshotId)
+	);
+	const useScopedScenarioRefreshFlow = Boolean(
+		canRecoverScenarioRefresh &&
+		(scenarioRefresh.pending ||
+			scenarioRefresh.attempt ||
+			scenarioRefresh.result ||
+			scenarioRefresh.enabled ||
+			(scenarioRefreshPredecessor && (savedReview.enabled || !scenarioRefresh.legacy)))
+	);
+
+	const trustedRepairOnly =
+		repairReviewRoute && (savedReview.enabled || !selectedRepair.legacy || selectedRepair.attempt || selectedRepair.pending);
+	const savedReviewRecovery =
+		APPROVAL_CONTINUATION_ENABLED && currentProject?.owner_user_id === currentUser?.sub && (savedReview.enabled || !savedReview.statusRead);
+	const showSavedReviewRecovery =
+		savedReviewRecovery && (savedReview.attempt || savedSuiteReviewPending || savedReview.busy || savedReview.error);
+	const savedReviewError = savedReview.error || savedReview.statusError;
+	const sharedDraftBusy =
+		savedReview.enabled &&
+		(approvalContinuation.active || approvalContinuation.unresolved || approvalContinuation.run?.state === "interrupted");
+	const savedSuiteReviewDisabled =
+		savedSuiteReviewUnavailable ||
+		((syncDraftSuite || reassessSavedProof) && !savedReview.enabled) ||
+		(selectedRepair.enabled &&
+			(selectedRepair.attempt ||
+				selectedRepair.pending ||
+				selectedRepair.checking ||
+				selectedRepair.submitting ||
+				selectedRepair.blocked)) ||
+		(savedReviewRecovery && (!savedReview.statusRead || savedReviewError || savedReview.busy || savedReview.attempt || sharedDraftBusy));
+	const checkSavedSuiteReview = (operationScope, { release = false } = {}) => {
+		if (!operationScope || !isProjectOperationCurrent(operationScope)) return;
+		const readProject = () => refreshCurrentProject({ hydrate: true, operationScope });
+		return release ? savedReview.release(readProject) : savedReview.check(readProject);
+	};
+	const continuationReadRevision = useRef(null);
+	const continuationRevision = approvalContinuation.run?.project_revision;
+	const continuationReceiptId = approvalContinuation.receipt?.request_id;
+	useEffect(() => {
+		if (!continuationReceiptId && (!Number.isInteger(continuationRevision) || continuationRevision <= currentProjectRevision)) return;
+		const operationScope = captureProjectOperationScope();
+		if (!operationScope) return;
+		const readKey = JSON.stringify([operationScope, approvalContinuation.run?.run_id, continuationRevision, continuationReceiptId]);
+		if (continuationReadRevision.current === readKey) return;
+		continuationReadRevision.current = readKey;
+		void refreshCurrentProject({ hydrate: true, operationScope });
+	}, [approvalContinuation.run?.run_id, continuationRevision, continuationReceiptId, currentProjectRevision]);
+
 	const refreshUseCaseReviewProject = async ({ projectId, orchestratorStatus: committedStatus = null } = {}) => {
 		const operationScope = captureProjectOperationScope();
 		if (!operationScope || operationScope.projectId !== projectId || !isProjectOperationCurrent(operationScope)) {
@@ -2120,18 +2731,22 @@ export default function App() {
 	const createProjectAndNavigate = async (nameOverride = null, options = {}) => {
 		const createdProject = await createProject(nameOverride, options);
 		if (createdProject?.project_id) {
-			navigate(buildProjectPath(createdProject.project_id));
+			navigate(
+				PROJECT_WORKSPACES_V2 ? buildProjectWorkspacePath(createdProject.project_id, "inputs") : buildProjectPath(createdProject.project_id)
+			);
 		}
 		return createdProject;
 	};
 
 	const createWorkspaceProject = (name) => createProject(name, { throwOnError: true });
 
-	const openWorkspaceProject = ({ projectId, destination, path } = {}) => {
+	const openWorkspaceProject = ({ projectId, destination, path, created = false } = {}) => {
 		if (!projectId) {
 			return null;
 		}
-		navigate(path || buildProjectPath(projectId, destination));
+		navigate(
+			PROJECT_WORKSPACES_V2 && created ? buildProjectWorkspacePath(projectId, "inputs") : path || buildProjectPath(projectId, destination)
+		);
 		return projects.find((project) => project.project_id === projectId) || { project_id: projectId };
 	};
 
@@ -2741,7 +3356,7 @@ export default function App() {
 	const imports = useRequirementImports(
 		apiRequest,
 		currentProjectId,
-		isAuthenticated && !isVerifyingSession,
+		isAuthenticated && !isVerifyingSession && (route.kind !== "project" || route.projectId === currentProjectId),
 		async (project, didApply = true) => {
 			const operationScope = captureProjectOperationScope();
 			if (
@@ -2760,23 +3375,65 @@ export default function App() {
 					: "Comparison refreshed against the current project. Review the new decisions before applying."
 			);
 			await refreshRequirementGuidance(project, operationScope);
-		}
+		},
+		currentUser?.sub
 	);
+	const requirementExtraction = useRequirementExtractionStatus({
+		enabled: Boolean(
+			DRAFT_ADMISSION_ENABLED &&
+			route.destination === PROJECT_DESTINATIONS.REQUIREMENTS &&
+			route.projectId === currentProjectId &&
+			isAuthenticated &&
+			!isVerifyingSession &&
+			currentUser?.sub &&
+			currentProject?.owner_user_id === currentUser.sub
+		),
+		projectId: currentProjectId,
+		identity: currentUser?.sub,
+		request: (path, options) => apiRequest(path, options, true, { allowGuidanceRecovery: false }),
+		loadPending: imports.load,
+		onReleased: (released) => {
+			const path = REQUIREMENT_INTAKE_PATHS[released.operation];
+			const attempts = requirementExtractionAttempts.current;
+			const local = attempts.get(path);
+			if (local?.requestId === released.request_id) {
+				local.released = true;
+				attempts.delete(path);
+				local.setBusy(false);
+			}
+			imports.setExtractionError("");
+		},
+	});
+
+	const intakeInterrupted = requirementExtraction.attempt?.state === "interrupted";
+	const showParsingProgress = isParsing && !intakeInterrupted;
+	const submittingRequirementPreview = isParsing || isImportingFromJira || isImportingFromAzureDevOps;
+	const requirementIntakeBlocked = requirementExtraction.blocked || (requirementExtraction.managed && submittingRequirementPreview);
 
 	const submitRequirementPreview = async ({ path, body, headers = {}, input, upload = null, operationScope, setBusy, pendingMessage }) => {
+		const managed = requirementExtraction.managed;
+		const fingerprint = JSON.stringify([operationScope, input]);
+		const attempts = requirementExtractionAttempts.current;
+		const prior = attempts.get(path);
+		if (
+			managed &&
+			(requirementExtraction.blocked ||
+				[...attempts.values()].some((entry) => entry.inFlight && entry.scope.generation === operationScope.generation))
+		)
+			return;
+		const attempt =
+			prior?.fingerprint === fingerprint && prior.file === upload
+				? prior
+				: { fingerprint, file: upload, requestId: createRequestId(), scope: operationScope, setBusy };
+		attempt.inFlight = true;
+		attempts.set(path, attempt);
+		const isCurrent = () => isProjectOperationCurrent(operationScope) && !attempt.released;
+		let clearAttempt = false;
+		let checkPending = false;
 		setBusy(true);
 		imports.setExtractionError("");
 		setStatus(pendingMessage);
 		try {
-			const fingerprint = JSON.stringify([operationScope, input]);
-			const attempts = requirementExtractionAttempts.current;
-			const prior = attempts.get(path);
-			const attempt =
-				prior?.fingerprint === fingerprint && prior.file === upload ? prior : { fingerprint, file: upload, requestId: createRequestId() };
-			attempts.set(path, attempt);
-			const clearAttempt = () => {
-				if (attempts.get(path) === attempt) attempts.delete(path);
-			};
 			const options = { method: "POST", headers: { ...headers, "X-Request-ID": attempt.requestId }, body };
 			const send = async () => {
 				const res = await apiRequest(path, options);
@@ -2795,22 +3452,33 @@ export default function App() {
 				return !data?.detail || data.detail.code === "requirement_extraction_unconfirmed";
 			};
 			if (!reply || (await unconfirmed(reply.res))) {
-				if (!isProjectOperationCurrent(operationScope)) return;
+				if (!isCurrent()) return;
+				if (managed) {
+					checkPending = true;
+					throw new Error(REQUIREMENT_PREVIEW_UNCONFIRMED);
+				}
 				reply = await send();
 			}
 			const { res, data } = reply;
 			if (!res.ok) {
 				if (await unconfirmed(res)) throw new Error("The requirements preview could not be confirmed. Retry with the same inputs.");
-				clearAttempt();
+				if (managed && res.status === 409) {
+					const rejection = await res
+						.clone()
+						.json()
+						.catch(() => null);
+					checkPending = ["project_draft_busy", "project_draft_recovery_required"].includes(rejection?.detail?.code);
+				}
+				clearAttempt = !checkPending;
 				throw new Error(await parseApiError(res, "Failed to prepare requirements"));
 			}
-			if (!isProjectOperationCurrent(operationScope)) return;
+			if (!isCurrent()) return;
 			imports.accept(data);
-			clearAttempt();
+			clearAttempt = true;
 			setStatus("Incoming requirements are ready to compare. The project baseline has not changed.");
 			await Promise.all([refreshUsageSummary(), refreshBillingEntitlements()]);
 		} catch (error) {
-			if (isProjectOperationCurrent(operationScope)) {
+			if (isCurrent()) {
 				const message =
 					error instanceof TypeError || error instanceof SyntaxError
 						? "The requirements preview could not be confirmed. Retry with the same inputs."
@@ -2819,11 +3487,17 @@ export default function App() {
 				setStatus(message);
 			}
 		} finally {
-			if (isProjectOperationCurrent(operationScope)) setBusy(false);
+			attempt.inFlight = false;
+			if (clearAttempt && attempts.get(path) === attempt) attempts.delete(path);
+			if (isCurrent()) {
+				setBusy(false);
+				if (managed) void (checkPending ? requirementExtraction.check() : requirementExtraction.refresh());
+			}
 		}
 	};
 
 	const importRequirementsFromJira = async () => {
+		if (requirementIntakeBlocked) return;
 		if (requirementWorkflowLocked) {
 			const contactEmail = billingEntitlements?.account?.support_contact_email || "hello@spica-digital.eu";
 			setStatus(`Requirement workflows are locked. Contact ${contactEmail} to upgrade.`);
@@ -2848,7 +3522,7 @@ export default function App() {
 			workflow_settings: buildWorkflowSettingsPayload(requirementWorkflowSettings),
 		};
 		await submitRequirementPreview({
-			path: "/integrations/jira/import",
+			path: API_CONTRACT_ENDPOINTS.jiraImport.path,
 			body: JSON.stringify(input),
 			headers: { "Content-Type": "application/json" },
 			input,
@@ -2859,6 +3533,7 @@ export default function App() {
 	};
 
 	const importRequirementsFromAzureDevOps = async () => {
+		if (requirementIntakeBlocked) return;
 		if (requirementWorkflowLocked) {
 			const contactEmail = billingEntitlements?.account?.support_contact_email || "hello@spica-digital.eu";
 			setStatus(`Requirement workflows are locked. Contact ${contactEmail} to upgrade.`);
@@ -2888,7 +3563,7 @@ export default function App() {
 			workflow_settings: buildWorkflowSettingsPayload(requirementWorkflowSettings),
 		};
 		await submitRequirementPreview({
-			path: "/integrations/azure-devops/import",
+			path: API_CONTRACT_ENDPOINTS.azureDevOpsImport.path,
 			body: JSON.stringify(input),
 			headers: { "Content-Type": "application/json" },
 			input,
@@ -3148,6 +3823,7 @@ export default function App() {
 	};
 
 	const parseRequirements = async (withFeedback = false) => {
+		if (requirementIntakeBlocked) return;
 		if (requirementWorkflowLocked) {
 			const contactEmail = billingEntitlements?.account?.support_contact_email || "hello@spica-digital.eu";
 			setStatus(`Requirement workflows are locked. Contact ${contactEmail} to upgrade.`);
@@ -3293,7 +3969,10 @@ export default function App() {
 			if (!data || typeof data !== "object" || Array.isArray(data)) {
 				throw new Error("Preview response did not include candidate data.");
 			}
-			const normalizedPreview = storeExecutionPreview(data, { source: "live" });
+			const normalizedPreview = storeExecutionPreview(
+				{ ...data, previewRequestId: persistProject ? attempt.id : null },
+				{ source: "live" }
+			);
 			setExecutionRunResult(null);
 			if (updateStatus) {
 				if (!normalizedPreview.isConsistent) {
@@ -3332,6 +4011,8 @@ export default function App() {
 		projectId: currentProjectId,
 		projectRevision: currentProjectRevision,
 		sourceSnapshotId: projectSnapshots.test_cases?.snapshot_id,
+		sourceStale: savedSuiteSourcesStale,
+		requireSavedPreview: PROJECT_WORKSPACES_V2,
 	});
 
 	const runApprovedExecution = async () => {
@@ -3378,6 +4059,7 @@ export default function App() {
 			const payload = {
 				...buildExecutionPayload(testCases, { operationScope }),
 				selected_test_case_ids: executableCandidates.map((candidate) => candidate.id),
+				...(PROJECT_WORKSPACES_V2 ? { preview_request_id: preview.previewRequestId } : {}),
 			};
 			const res = await apiRequest(API_CONTRACT_ENDPOINTS.automationExecutionRun.path, {
 				method: "POST",
@@ -3390,11 +4072,19 @@ export default function App() {
 						.clone()
 						.json()
 						.catch(() => null);
+					const rejectedPreview = problem?.detail?.code === "execution_preview_rejected";
 					const rejectedBeforeLaunch =
-						problem?.detail?.readiness?.run_allowed === false || problem?.detail?.code === "execution_selection_rejected";
+						rejectedPreview ||
+						problem?.detail?.readiness?.run_allowed === false ||
+						problem?.detail?.code === "execution_selection_rejected";
 					if (rejectedBeforeLaunch && isProjectOperationCurrent(operationScope)) {
 						saveExecutionRecovery(null);
 						outcomeUnconfirmed = false;
+						if (rejectedPreview) {
+							setExecutionPreview((current) =>
+								current === preview ? { ...current, requiresRefresh: true, consistencyMessage: problem.detail.message } : current
+							);
+						}
 					}
 				}
 				const errorMessage = await parseApiError(res, "Failed to run execution candidates");
@@ -3508,6 +4198,18 @@ export default function App() {
 		withFeedback = false,
 		{ fullRegeneration = false, feedbackText = feedback, selectedTestCaseIds = [] } = {}
 	) => {
+		if (replacesLegacyGeneration) return false;
+		if (
+			APPROVAL_CONTINUATION_ENABLED &&
+			(approvalContinuation.active || approvalContinuation.unresolved || approvalContinuation.run?.state === "interrupted")
+		) {
+			setStatus("Check the current scenario preparation in Review before generating tests.");
+			return false;
+		}
+		if (contextRefreshRequired) {
+			setStatus("Analyze context again in Inputs before generating tests.");
+			return false;
+		}
 		if (withFeedback && (testCaseActionDisabled || isGenerating || upstreamChangedForImpact || !testCases.length)) return false;
 		if (!withFeedback && !fullRegeneration && !normalGenerationReady) {
 			setStatus("Review current requirements and Use Cases before normal generation. Use the explicit draft action when available.");
@@ -3539,29 +4241,7 @@ export default function App() {
 			const workflowSettingsPayload = buildWorkflowSettingsPayload(testCaseWorkflowSettings);
 			const sharedPayload = {
 				requirements: requirementsForGeneration,
-				template: {
-					name: templateName,
-					format: templateFormat,
-					fields: [
-						"id",
-						"title",
-						"description",
-						"priority",
-						"type",
-						"status",
-						"preconditions",
-						"steps",
-						"expected_result",
-						"test_data",
-						"estimated_time",
-						"automation_status",
-						"component",
-						"linked_requirement_ids",
-						"scenario_refs",
-						"source_refs",
-						"tags",
-					],
-				},
+				template: generationTemplate,
 				context: buildContextPayload(requirementsForGeneration),
 				workflow_settings: workflowSettingsPayload,
 				project_id: operationScope.projectId,
@@ -3638,7 +4318,7 @@ export default function App() {
 			setTestCaseWorkflowDiagnostics(data.workflow_diagnostics || null);
 			setAppliedTestCaseWorkflowSettings(data.workflow_settings || null);
 			setTestCaseIterationHistory(data.iteration_history || []);
-			setActiveGenerateResultTab(withFeedback ? "improve" : chooseGenerateResultTab(data));
+			setDefaultGenerateResultTab(withFeedback ? "improve" : chooseGenerateResultTab(data));
 			setDraftExportOverrideRequested(false);
 			setDraftExportOverrideReason("");
 			resetExecutionWorkflowState();
@@ -3663,7 +4343,7 @@ export default function App() {
 			);
 			if (withFeedback) {
 				setFeedback("");
-				setActiveGenerateResultTab("improve");
+				setDefaultGenerateResultTab("improve");
 			}
 			return true;
 		} catch (error) {
@@ -3752,6 +4432,8 @@ export default function App() {
 		if (scope?.projectId !== currentProjectId) return;
 		savedSuiteReviewRequests.current.add(savedSuiteReviewKey);
 		setSavedSuiteReview({ key: savedSuiteReviewKey, busy: true });
+		let reviewError = null;
+		let receivedNewRevision = false;
 		try {
 			const response = await apiRequest(PROJECT_API_PATHS.savedSuiteReview(scope.projectId), {
 				method: "POST",
@@ -3775,19 +4457,32 @@ export default function App() {
 			const project = await response.json();
 			if (!isProjectOperationCurrent(scope)) return;
 			if (project?.project_id !== scope.projectId || !isLatestProjectRevision(project.project_id, project.current_revision)) return;
+			receivedNewRevision = project.current_revision > currentProjectRevision;
 			recordProjectRevision(project.project_id, project.current_revision);
 			setCurrentProject(project);
 			hydrateProjectWorkflow(project);
 			void loadProjectOrchestrator(project.project_id, { silent: true, operationScope: scope });
 		} catch (error) {
-			if (isProjectOperationCurrent(scope)) {
-				setSavedSuiteReview({ key: savedSuiteReviewKey, busy: false, error: error.message, reviewGroups: error.reviewGroups });
-			}
+			if (!savedReview.enabled || !(error instanceof TypeError || error instanceof SyntaxError)) reviewError = error;
 		} finally {
+			// A published revision already triggers a continuation status refresh.
+			if (savedReview.enabled && !receivedNewRevision) await checkSavedSuiteReview(scope);
 			savedSuiteReviewRequests.current.delete(savedSuiteReviewKey);
-			setSavedSuiteReview((current) => (current?.key === savedSuiteReviewKey && current.busy ? null : current));
+			const visibleError = isProjectOperationCurrent(scope) && reviewError;
+			setSavedSuiteReview((current) =>
+				current?.key === savedSuiteReviewKey
+					? visibleError
+						? { key: savedSuiteReviewKey, busy: false, error: visibleError.message, reviewGroups: visibleError.reviewGroups }
+						: null
+					: current
+			);
 		}
 	};
+
+	const orchestratorPath = (destination, action) =>
+		PROJECT_WORKSPACES_V2 && destination === PROJECT_DESTINATIONS.REQUIREMENTS && ["approve", "review", "refine"].includes(action)
+			? buildProjectWorkspacePath(currentProjectId, "review")
+			: buildProjectPath(currentProjectId, destination);
 
 	const handleOrchestratorAction = async (recommendation) => {
 		const action = recommendation?.action;
@@ -3798,7 +4493,7 @@ export default function App() {
 		}
 		const destination = resolveOrchestratorDestination(recommendation);
 		if (currentProjectId && destination) {
-			navigate(buildProjectPath(currentProjectId, destination));
+			navigate(orchestratorPath(destination, action));
 		}
 
 		if (action === "analyze_impact") {
@@ -3852,7 +4547,7 @@ export default function App() {
 		if (!destination) {
 			return false;
 		}
-		navigate(buildProjectPath(currentProjectId, destination));
+		navigate(orchestratorPath(destination, recommendation.action));
 		return true;
 	};
 
@@ -3865,28 +4560,122 @@ export default function App() {
 		execute: isPreviewingExecution || isRunningExecution,
 	};
 	const orchestratorActionDisabled = {
-		generate: testCaseActionDisabled || !normalGenerationReady,
-		full_regenerate: testCaseActionDisabled,
+		generate: testCaseActionDisabled || !normalGenerationReady || replacesLegacyGeneration,
+		full_regenerate: testCaseActionDisabled || replacesLegacyGeneration,
 		analyze_impact: testCaseActionDisabled,
 		apply_update: testCaseActionDisabled,
 	};
 	const exportEvidenceKey = `${currentProjectId}:${projectSnapshots.test_cases?.snapshot_id}:${currentProjectRevision}`;
+	const latestSuiteHumanReview = testCaseStageState.metadata?.latest_human_review;
+	const humanSuiteChangesRequested =
+		exactSuiteQuality?.human_acceptance === "changes_requested" ||
+		(exactSavedSuiteId &&
+			latestSuiteHumanReview?.snapshot_id === exactSavedSuiteId &&
+			latestSuiteHumanReview.decision === "request_changes");
+	const savedDesignExportBlocker = savedProofNeedsReassessment
+		? "The saved design needs reassessment."
+		: savedDesignNeedsDraft
+			? exactSuiteQuality.design_status === "incomplete"
+				? "The saved design has unresolved gaps."
+				: "The saved design proof could not be verified."
+			: "";
+	const savedSuiteExportBlocker = humanSuiteChangesRequested
+		? "Human review requested changes to this saved suite."
+		: savedDesignExportBlocker;
+	const declaredBrowserSetup =
+		suiteQuality && [PROJECT_DESTINATIONS.REPORTS, PROJECT_DESTINATIONS.AUTOMATION].includes(route.destination)
+			? getCurrentDeclaredBrowserSetup(currentProject)
+			: null;
+	const reviewedDesignAvailable = Boolean(
+		suiteQuality &&
+		!savedSuiteExportBlocker &&
+		currentProject?.design_delivery_enabled === true &&
+		currentProject.reviewed_design_available === true &&
+		!savedSuiteSourcesStale &&
+		persistedTestCaseCount
+	);
+	const exactSuiteRun = findExactSuiteRun(currentProject, currentSuiteSnapshotId, executionRunResult);
+	const previousSuiteRun =
+		PROJECT_WORKSPACES_V2 && route.destination === PROJECT_DESTINATIONS.AUTOMATION && currentSuiteSnapshotId
+			? currentProject.execution_runs?.find(
+					(run) =>
+						run.project_id === currentProjectId &&
+						run.run_record_id &&
+						run.source_snapshot_id &&
+						run.source_snapshot_id !== currentSuiteSnapshotId
+				)
+			: null;
+	const readiness = executionPreview?.readiness;
+	const hasExactPreview =
+		currentSuiteSnapshotId &&
+		executionPreview?.hasPreview &&
+		executionPreview.isConsistent &&
+		!executionPreview.requiresRefresh &&
+		readiness?.project_id === currentProjectId &&
+		readiness.project_revision === currentProjectRevision &&
+		readiness.source_snapshot_id === currentSuiteSnapshotId &&
+		typeof readiness.run_allowed === "boolean" &&
+		Array.isArray(readiness.blockers);
+	const targetReadiness = hasExactPreview ? (executionEligibility.ready ? "Ready" : "Blocked") : "Unknown";
+	const compactReviewStatus = PROJECT_WORKSPACES_V2 && route.workspace === "review";
+	const compactSavedSuiteReview =
+		compactReviewStatus &&
+		testCases.length > 0 &&
+		showSavedReviewRecovery &&
+		savedSuiteReviewPending &&
+		savedSuiteInputsReady &&
+		!savedSuiteReviewDisabled &&
+		!savedSuiteReviewState?.busy &&
+		!savedSuiteReviewState?.error;
+	const collapsibleAppMenu = compactReviewStatus && projectRouteStatus === "ready" && currentProject?.project_id === route.projectId;
+	const closeAppMenu = () => {
+		setIsAppMenuOpen(false);
+		appMenuToggleRef.current?.focus();
+	};
+	const toggleAppMenu = () => {
+		if (isAppMenuOpen) {
+			closeAppMenu();
+			return;
+		}
+		setIsAppMenuOpen(true);
+		window.requestAnimationFrame(() => appMenuHeaderRef.current?.querySelector("nav a[href]")?.focus());
+	};
+	const suiteQualitySummary = currentSuiteSnapshotId ? (
+		<SuiteQualitySummary
+			snapshotId={currentSuiteSnapshotId}
+			quality={suiteQuality}
+			sourceStale={testCaseStageState.stale}
+			designDeliveryEnabled={currentProject?.design_delivery_enabled}
+			reviewedDesignAvailable={reviewedDesignAvailable}
+			targetReadiness={targetReadiness}
+			executionRun={exactSuiteRun}
+			compact={compactReviewStatus}
+		/>
+	) : null;
 	const exportReviewApproved = Boolean(
 		exportDraftRequiredFor !== exportEvidenceKey &&
+		!savedSuiteExportBlocker &&
 		testCaseReview?.approved &&
 		projectStageState.test_cases?.approved &&
-		!projectStageState.test_cases?.stale &&
+		!savedSuiteSourcesStale &&
 		projectSnapshots.test_cases?.snapshot_id &&
 		Array.isArray(projectSnapshots.test_cases?.payload?.generation_tasks) &&
 		generationTasks.length === 0
 	);
-	const exportRequiresOverride = Boolean(testCases.length > 0 && !exportReviewApproved);
+	const exportRequiresOverride = Boolean(
+		!savedSuiteSourcesStale && testCases.length > 0 && !exportReviewApproved && !reviewedDesignAvailable
+	);
 	const draftExportOverrideReasonProvided = draftExportOverrideReason.trim().length > 0;
-	const exportGateLocked = Boolean(exportRequiresOverride && (!draftExportOverrideRequested || !draftExportOverrideReasonProvided));
+	const exportGateLocked =
+		savedSuiteSourcesStale || (exportRequiresOverride && (!draftExportOverrideRequested || !draftExportOverrideReasonProvided));
 
 	const exportToFormat = async (format) => {
 		if (exportGateLocked) {
-			setStatus("Export locked by review gate. Add an override reason to export draft test cases.");
+			setStatus(
+				savedSuiteSourcesStale
+					? "Refresh and review the saved suite against the current sources before exporting."
+					: "Export locked by review gate. Add an override reason to export draft test cases."
+			);
 			return;
 		}
 		const operationScope = captureProjectOperationScope();
@@ -3895,17 +4684,21 @@ export default function App() {
 			return;
 		}
 		setIsExporting(true);
-		setExportMessage("");
+		setExportResult(null);
 		setExportError("");
 		setStatus(`Exporting to ${format.toUpperCase()}...`);
 		try {
 			const payload = {
-				test_cases: testCases,
+				test_cases: reviewedDesignAvailable ? savedSuite.payload.test_cases : testCases,
 				source_snapshot_id: projectSnapshots.test_cases?.snapshot_id || null,
-				approved: exportReviewApproved,
-				review: testCaseReview || undefined,
-				draft_override_requested: Boolean(exportRequiresOverride && draftExportOverrideRequested),
-				draft_override_reason: exportRequiresOverride && draftExportOverrideRequested ? draftExportOverrideReason.trim() : null,
+				...(reviewedDesignAvailable
+					? { delivery_intent: "reviewed_design" }
+					: {
+							approved: exportReviewApproved,
+							review: testCaseReview || undefined,
+							draft_override_requested: Boolean(exportRequiresOverride && draftExportOverrideRequested),
+							draft_override_reason: exportRequiresOverride && draftExportOverrideRequested ? draftExportOverrideReason.trim() : null,
+						}),
 				project_id: operationScope.projectId,
 				base_project_revision: currentProjectRevision,
 			};
@@ -3930,7 +4723,10 @@ export default function App() {
 			const send = async () => {
 				try {
 					const res = await apiRequest(exportPath, options);
-					if (res.ok) return await res.blob();
+					if (res.ok) {
+						const reportId = getSavedFileReportId(`export.${format}`, res.headers.get("X-Export-Report-ID"));
+						return { blob: await res.blob(), reportId };
+					}
 					if ([422, 502, 503, 504].includes(res.status)) {
 						const rejection = await res
 							.clone()
@@ -3948,25 +4744,24 @@ export default function App() {
 					throw error;
 				}
 			};
-			let blob = await send();
-			if (!blob && isProjectOperationCurrent(operationScope)) {
-				blob = await send();
+			let file = await send();
+			if (!file && isProjectOperationCurrent(operationScope)) {
+				file = await send();
 			}
 			if (!isProjectOperationCurrent(operationScope)) {
 				return;
 			}
-			if (!blob) throw new Error("The export could not be confirmed. Retry the same format with the same inputs.");
+			if (!file) throw new Error("The export could not be confirmed. Retry the same format with the same inputs.");
 
 			const filename = buildTestCaseExportFilename(currentProject, format);
-			downloadBlob(blob, filename);
+			downloadBlob(file.blob, filename);
 			clearAttempt();
-			await refreshCurrentProject({ hydrate: false, operationScope });
-			if (!isProjectOperationCurrent(operationScope)) {
-				return;
-			}
-			const message = `Exported to ${format.toUpperCase()} successfully`;
-			setExportMessage(message);
+			const message = reviewedDesignAvailable
+				? `Reviewed design exported as ${format.toUpperCase()}`
+				: `Exported to ${format.toUpperCase()} successfully`;
+			setExportResult({ message, reportId: file.reportId, projectId: operationScope.projectId, accountId: operationScope.userId });
 			setStatus(message);
+			await refreshCurrentProject({ hydrate: false, operationScope });
 		} catch (error) {
 			if (isProjectOperationCurrent(operationScope)) {
 				setExportError(`Export failed: ${error.message}`);
@@ -4025,7 +4820,9 @@ export default function App() {
 		}
 		const changedItems = impactAnalysis.changed_items || [];
 		const impactedCases = impactAnalysis.impacted_test_cases || [];
-		const recommendations = impactAnalysis.recommendations || [];
+		const recommendations = impactRecommendationsForApplication;
+		const availableScopedIds = scopedImpact ? [...scopedImpact.selectable.keys()] : [];
+		const selectionLocked = Boolean(scopedImpact && (scopedImpact.active || scopedImpact.checking || !scopedImpact.statusFresh));
 		const titleCounts = new Map();
 		for (const { title } of recommendations) titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
 		const actionLabels = {
@@ -4056,6 +4853,7 @@ export default function App() {
 				<ImpactApplicationBar
 					{...impactApplication}
 					recommendations={recommendations}
+					showRemainingWork={!scopedImpact}
 					analysisDisabled={isAnalyzingImpact || testCaseActionDisabled}
 					approvalRequired={impactApplyBlockedByApproval}
 					reviewApproved={
@@ -4066,6 +4864,7 @@ export default function App() {
 					onCheck={impactApplication.checkStatus}
 					onAnalyze={analyzeImpact}
 					onReview={() => {
+						if (!impactApplication.operation || (scopedImpact && !scopedImpact.resultCurrent)) return;
 						setReviewCaseScope(null);
 						setChangedTestCaseIds(impactApplication.operation.changed_test_case_ids);
 						setActiveGenerateResultTab("test-cases");
@@ -4126,10 +4925,37 @@ export default function App() {
 
 				<div className="impact-table-block">
 					<h3>Recommendations</h3>
+					{scopedImpact && (
+						<div className="workbench-actions">
+							<p>
+								{scopedImpact.requiredCount
+									? `${acceptedImpactRecommendationIds.length} of ${scopedImpact.requiredCount} required direct updates selected.`
+									: `This application supports a complete set of up to ${scopedImpact.limit} direct updates.`}{" "}
+								Optional neighbors remain available for review.
+							</p>
+							{scopedImpact.validSelection(availableScopedIds) && (
+								<Button
+									variant="secondary"
+									size="compact"
+									disabled={selectionLocked || Boolean(impactApplication.operation)}
+									onClick={() => scopedImpactSelection.setValue(availableScopedIds)}
+								>
+									Select direct updates
+								</Button>
+							)}
+						</div>
+					)}
 					<List as="div" variant="grouped" className="impact-recommendation-list">
 						{recommendations.map((recommendation) => {
 							const reference = recommendation.test_case_id || recommendation.scenario_refs?.join(", ") || recommendation.recommendation_id;
 							const title = titleCounts.get(recommendation.title) > 1 ? `${recommendation.title} (${reference})` : recommendation.title;
+							const checked = acceptedImpactRecommendationIds.includes(recommendation.recommendation_id);
+							const selectable = isImpactRecommendationSelectable(recommendation);
+							const scopedSelectionLimit =
+								scopedImpact &&
+								!checked &&
+								(acceptedImpactRecommendationIds.length >= scopedImpact.limit ||
+									acceptedImpactRecommendationIds.some((id) => scopedImpact.selectable.get(id) === recommendation.test_case_id));
 							return (
 								<div key={recommendation.recommendation_id} className={`impact-recommendation ${recommendation.action}`}>
 									<div>
@@ -4143,14 +4969,23 @@ export default function App() {
 											<Checkbox
 												aria-label={`Accept ${title}`}
 												data-testid={`impact-accept-${recommendation.recommendation_id}`}
-												checked={
-													impactApplication.operation
-														? impactApplication.operation.accepted_recommendation_ids.includes(recommendation.recommendation_id)
-														: Boolean(recommendation.accepted)
+												checked={checked}
+												disabled={
+													isApplyingImpactUpdate ||
+													Boolean(impactApplication.operation) ||
+													selectionLocked ||
+													(!selectable && !checked) ||
+													Boolean(scopedSelectionLimit)
 												}
-												disabled={isApplyingImpactUpdate || Boolean(impactApplication.operation)}
 												onChange={(event) => {
 													const accepted = event.target.checked;
+													if (scopedImpact) {
+														const next = accepted
+															? [...acceptedImpactRecommendationIds, recommendation.recommendation_id]
+															: acceptedImpactRecommendationIds.filter((id) => id !== recommendation.recommendation_id);
+														if (!accepted || scopedImpact.validPartialSelection(next)) scopedImpactSelection.setValue(next);
+														return;
+													}
 													setImpactAnalysis((current) => ({
 														...current,
 														recommendations: current.recommendations.map((item) =>
@@ -4162,9 +4997,11 @@ export default function App() {
 											{impactApplication.operation?.status === "applied" &&
 											impactApplication.operation.accepted_recommendation_ids.includes(recommendation.recommendation_id)
 												? "Applied"
-												: acceptedImpactRecommendationIds.includes(recommendation.recommendation_id)
+												: checked
 													? "Accepted"
-													: "Review"}
+													: !selectable
+														? "Outside scoped update"
+														: "Review"}
 										</label>
 									</div>
 								</div>
@@ -4189,12 +5026,14 @@ export default function App() {
 			setStatus("Open a QA project before analyzing context.");
 			return;
 		}
+		if (PROJECT_WORKSPACES_V2 && imports.preview) return;
 		setIsAnalyzingContext(true);
 		setContextAnalysisError("");
 		setStatus("Analyzing context artifacts...");
 		try {
-			const payload = buildContextPayload();
-			if (payload.grounded_context && contextSourceInputs(payload) !== contextSourceInputs(enrichedContext)) {
+			const payload = buildContextPayload(requirements, { saveInputs: true });
+			const previousContext = PROJECT_WORKSPACES_V2 ? contextSnapshot?.payload : enrichedContext;
+			if (payload.grounded_context && contextSourceInputs(payload) !== contextSourceInputs(previousContext)) {
 				payload.grounded_context = null;
 			}
 			const fingerprint = JSON.stringify([operationScope, payload]);
@@ -4237,6 +5076,7 @@ export default function App() {
 			}
 			if (!data) throw new Error("Context analysis could not be confirmed. Retry with the same inputs.");
 			clearAttempt();
+			if (PROJECT_WORKSPACES_V2) contextDraft.clear({ keepVisible: true });
 			setEnrichedContext(data);
 			setSelectedArtifactSourceIds((data.grounded_context?.artifact_sources || []).map((source) => source.id));
 			await refreshCurrentProject({ hydrate: false, operationScope });
@@ -4254,6 +5094,54 @@ export default function App() {
 				setIsAnalyzingContext(false);
 			}
 		}
+	};
+
+	const saveTestingIntent = async (testingIntent, baseRevision) => {
+		const operationScope = captureProjectOperationScope();
+		if (!operationScope || operationScope.projectId !== currentProjectId)
+			throw new Error("Open the project before saving the testing objective.");
+		if (imports.preview) throw new Error("Finish the source comparison before saving the testing objective.");
+		if (isProjectOperationCurrent(testingIntentSave.current)) throw new Error("The testing objective is already saving.");
+		testingIntentSave.current = operationScope;
+		try {
+			const response = await apiRequest(PROJECT_API_PATHS.project(operationScope.projectId), {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ testing_intent: testingIntent, base_project_revision: baseRevision }),
+			});
+			if (!response.ok) {
+				const conflict =
+					response.status === 409
+						? await response
+								.clone()
+								.json()
+								.catch(() => null)
+						: null;
+				const error = new Error(await parseApiError(response, "Could not save the testing objective."));
+				const latestRevision = conflict?.detail?.latest_revision;
+				if (Number.isInteger(latestRevision) && latestRevision > baseRevision && isProjectOperationCurrent(operationScope)) {
+					error.latestRevision = latestRevision;
+					recordProjectRevision(operationScope.projectId, latestRevision);
+				}
+				throw error;
+			}
+			const project = await response.json();
+			if (!isProjectOperationCurrent(operationScope) || !isLatestProjectRevision(project.project_id, project.current_revision)) {
+				throw new Error("Project changed while saving. Reload the current project to check the saved objective.");
+			}
+			recordProjectRevision(project.project_id, project.current_revision);
+			setCurrentProject(project);
+			invalidateWorkspaceProject(project.project_id, project.current_revision);
+			void loadProjectOrchestrator(project.project_id, { silent: true, operationScope });
+			return project;
+		} finally {
+			if (testingIntentSave.current === operationScope) testingIntentSave.current = null;
+		}
+	};
+	const reloadTestingIntent = async (baseRevision) => {
+		const operationScope = captureProjectOperationScope();
+		const project = await refreshCurrentProject({ hydrate: "if-changed", operationScope });
+		if (!project || project.current_revision <= baseRevision) throw new Error("The latest project could not be loaded. Try again.");
 	};
 
 	const tabs = navigationProjectId
@@ -4306,11 +5194,18 @@ export default function App() {
 				: "blocked",
 	};
 
+	const savedArtifactCounts = {
+		requirements: projectSnapshots.requirements?.payload?.requirements?.length || 0,
+		scenarios: (projectSnapshots.use_cases?.payload?.coverage_plan || []).reduce((sum, group) => sum + (group.scenarios?.length || 0), 0),
+		testCases: persistedTestCaseCount,
+	};
 	const selectWorkflowTab = (nextTab) => {
 		const resolvedTab = typeof nextTab === "function" ? nextTab(activeTab) : nextTab;
 		setActiveTab(resolvedTab);
 		if (route.kind === "project" && route.projectId) {
-			navigate(buildProjectPath(route.projectId, getDestinationForLegacyTab(resolvedTab)));
+			const destination = getDestinationForLegacyTab(resolvedTab);
+			if (PROJECT_WORKSPACES_V2 && destination === route.destination) return;
+			navigate(buildProjectPath(route.projectId, destination));
 		}
 	};
 	const moveProjectStep = (direction) => {
@@ -4319,7 +5214,220 @@ export default function App() {
 	};
 	const goNext = () => moveProjectStep(1);
 	const requirementsRoute = route.destination === PROJECT_DESTINATIONS.REQUIREMENTS;
+	const inputsSources = PROJECT_WORKSPACES_V2 && route.workspaceRoute && requirementsRoute && route.workspace === "inputs";
+	const reviewScope = PROJECT_WORKSPACES_V2 && requirementsRoute && route.workspace === "review";
+	const scenarioPlanReadyForReview =
+		approvedGenerationScopeReady &&
+		!contextRefreshRequired &&
+		!materialSyncRebindRequired &&
+		!imports.preview &&
+		!imports.pending.length &&
+		currentScenarioSnapshotId &&
+		currentScenarioSnapshotId === useCasesStageState.current_snapshot_id &&
+		!useCasesStageState.stale;
+	const reviewEntrySection = scenarioPlanReadyForReview ? (useCasesHumanApproved ? "tests" : "scenarios") : "scope";
+	const openScope = () => navigate(buildProjectWorkspacePath(navigationProjectId, "review"));
+	const scenariosPath = navigationProjectId ? buildProjectWorkspacePath(navigationProjectId, "review", "scenarios") : "";
+	const testsPath = navigationProjectId ? buildProjectWorkspacePath(navigationProjectId, "review", "tests") : "";
+	const staleExportReviewPath =
+		savedSuiteSourcesStale && navigationProjectId
+			? PROJECT_WORKSPACES_V2
+				? buildProjectWorkspacePath(navigationProjectId, "review", reviewEntrySection)
+				: buildProjectPath(navigationProjectId, PROJECT_DESTINATIONS.TEST_CASES)
+			: "";
+	const savedReviewAssessment = reviewFindingsSuite?.payload?.substantive_assessment;
+	const hasSavedDesignFindings =
+		(savedReviewAssessment?.design_status ?? savedReviewAssessment?.status) === "incomplete" ||
+		savedReviewAssessment?.obligations?.some((item) => ["unmet", "unknown"].includes(item.status)) ||
+		improvementFindings(reviewFindingsSuite?.payload?.review, savedReviewAssessment).length > 0;
+	const reviewFindingsLabel = hasSavedDesignFindings
+		? "Test findings"
+		: requiresIndependentReview(savedReviewAssessment)
+			? "Assessment needed"
+			: "";
+	const reviewFindings =
+		reviewFindingsSuite && reviewFindingsLabel
+			? {
+					path: `${testsPath}?findings=${encodeURIComponent(reviewFindingsSuite.snapshot_id)}`,
+					label: reviewFindingsLabel,
+					active: viewingQueuedFindings,
+				}
+			: null;
+	const continuationBusy = approvalContinuation.active || approvalContinuation.run?.state === "interrupted";
+	const continuationRetryAvailable =
+		!approvalContinuation.unresolved &&
+		approvalContinuation.run?.retry_available &&
+		approvalContinuation.run.project_revision === currentProjectRevision &&
+		(approvalContinuation.stage === "generate_tests" ? approvalContinuation.testsAvailable : approvalContinuation.available);
+	const continuationResultStage = approvalContinuation.stage === "generate_tests" ? "test_cases" : "use_cases";
+	const preparedScenarioId = projectSnapshots.use_cases?.snapshot_id;
+	const retryableScenarioApproval =
+		approvalContinuation.unresolved &&
+		!savedPlanGeneration.pending &&
+		approvalContinuation.pendingRequest?.stage === "generate_tests" &&
+		approvalContinuation.pendingRequest?.baseRevision === currentProjectRevision;
+	const generateOnScenarioApproval =
+		!["project.sync.draft", "project.sync.rebind"].includes(projectSnapshots.use_cases?.operation) &&
+		!projectSnapshots.use_cases?.metadata?.use_case_refresh &&
+		approvalContinuation.testsAvailable &&
+		preparedScenarioId &&
+		!budgetStopsStage("generate_tests", preparedScenarioId) &&
+		(!approvalContinuation.unresolved || retryableScenarioApproval) &&
+		!continuationBusy &&
+		approvalContinuation.runs.some(
+			(run) => run.stage === "prepare_scenarios" && run.state === "awaiting_user" && run.result_snapshot_id === preparedScenarioId
+		) &&
+		!approvalContinuation.runs.some((run) => run.stage === "generate_tests" && run.source_snapshot_id === preparedScenarioId);
+	const continuationResultCurrent =
+		approvalContinuation.run?.result_snapshot_id === projectSnapshots[continuationResultStage]?.snapshot_id &&
+		!projectStageState[continuationResultStage]?.stale;
+	const canOpenPriorityCases =
+		APPROVAL_CONTINUATION_ENABLED &&
+		route.workspace === "review" &&
+		route.section === "scenarios" &&
+		navigationProjectId === currentProjectId &&
+		currentUser?.sub &&
+		!approvalContinuation.unresolved &&
+		!approvalContinuation.blockedReason &&
+		approvalContinuation.run?.stage === "generate_tests" &&
+		approvalContinuation.run.state === "completed" &&
+		Boolean(approvalContinuation.run.result_snapshot_id) &&
+		continuationResultCurrent &&
+		savedSuite?.project_id === currentProjectId &&
+		testCaseStageState.current_snapshot_id === savedSuite.snapshot_id;
+	const priorityCases = useMemo(() => (canOpenPriorityCases ? prioritySavedCases(savedSuite) : []), [canOpenPriorityCases, savedSuite]);
+	const openPriorityCase = (caseId) => {
+		if (!priorityCases.some((item) => item.id === caseId)) return;
+		GeneratedTestCasesView.preload();
+		navigate(testsPath, {
+			state: {
+				priorityTestCase: {
+					identity: currentUser.sub,
+					projectId: currentProjectId,
+					snapshotId: savedSuite.snapshot_id,
+					caseId,
+				},
+			},
+		});
+	};
 	const testReviewRoute = route.destination === PROJECT_DESTINATIONS.TEST_CASES && activeTab === 3;
+	const reviewExportPath =
+		PROJECT_WORKSPACES_V2 && testReviewRoute && navigationProjectId ? buildProjectWorkspacePath(navigationProjectId, "deliver") : "";
+	const savedPlanOffer = savedPlanGeneration.offer;
+	const savedPlanPending = approvalContinuation.pendingRequest;
+	const retryableSavedPlan =
+		approvalContinuation.unresolved &&
+		savedPlanGeneration.pending &&
+		savedPlanPending.snapshotId === savedPlanSnapshotId &&
+		savedPlanPending.reviewId === latestUseCasesHumanReview?.review_id &&
+		savedPlanPending.baseRevision === currentProjectRevision;
+	const showSavedPlanGeneration =
+		testReviewRoute &&
+		!savedCaseLink &&
+		((replacesLegacyGeneration && (!approvalContinuation.unresolved || savedPlanGeneration.pending)) || savedPlanGeneration.error);
+	const canStartSavedPlanGeneration =
+		showSavedPlanGeneration &&
+		savedPlanOffer?.snapshot_id === savedPlanSnapshotId &&
+		savedPlanOffer?.review_id === latestUseCasesHumanReview?.review_id &&
+		savedPlanOffer?.base_project_revision === currentProjectRevision &&
+		approvalContinuation.testsAvailable &&
+		!savedReview.statusError &&
+		!continuationBusy &&
+		(!approvalContinuation.unresolved || retryableSavedPlan) &&
+		!approvalContinuation.runs.some((run) => run.stage === "generate_tests" && run.source_snapshot_id === savedPlanSnapshotId);
+	const startSavedPlanGeneration = async () => {
+		const operationScope = captureProjectOperationScope();
+		if (!operationScope || !canStartSavedPlanGeneration || testCaseActionDisabled) return;
+		const outcome = await savedPlanGeneration.start(generationTemplate);
+		if (outcome === "rejected" && isProjectOperationCurrent(operationScope)) {
+			void refreshCurrentProject({ hydrate: true, operationScope });
+		}
+	};
+	const continuationPanel =
+		APPROVAL_CONTINUATION_ENABLED && (!useScopedScenarioRefreshFlow || continuationBusy || approvalContinuation.unresolved) ? (
+			<ApprovalContinuationPanel
+				continuation={approvalContinuation}
+				scenariosPath={scenariosPath}
+				testsPath={testsPath}
+				navigate={navigate}
+				onCheck={() => {
+					const operationScope = captureProjectOperationScope();
+					void approvalContinuation.check(() => refreshCurrentProject({ hydrate: true, operationScope }));
+				}}
+				saving={isSavingRequirementReview && Boolean(approvalContinuation.pendingRequest)}
+				resultCurrent={continuationResultCurrent}
+				compact={compactReviewStatus}
+				retryAvailable={continuationRetryAvailable}
+				savedPlanRequest={savedPlanGeneration.pending}
+				savedPlanGeneration={
+					showSavedPlanGeneration
+						? {
+								start: canStartSavedPlanGeneration ? startSavedPlanGeneration : null,
+								snapshotId: savedPlanSnapshotId,
+								disabled: testCaseActionDisabled,
+								submitting: savedPlanGeneration.submitting,
+								error: savedPlanGeneration.error,
+								statusRead: savedReview.statusRead,
+							}
+						: null
+				}
+				projectId={currentProjectId}
+				priorityCases={priorityCases}
+				onOpenPriorityCase={openPriorityCase}
+			/>
+		) : null;
+	const proposedScopeApproval =
+		reviewScope && approvalContinuation.available
+			? requirements
+					.filter(
+						(row) => getRequirementReviewStatus(row) !== "Rejected" && !["open", "deferred", "excluded"].includes(row.clarification_status)
+					)
+					.map((row) => ({ ...row, review_status: "Approved" }))
+			: [];
+	const scopedRefreshEntry = location.state?.scenarioRefreshEntry;
+	const canOpenScopedRefresh = scenarioRefresh.canStart && hasApprovedGenerationScope(currentProject) && !contextRefreshRequired;
+	const openScopedRefresh = () =>
+		navigate(scenariosPath, {
+			state: {
+				scenarioRefreshEntry: {
+					projectId: currentProjectId,
+					identity: currentUser.sub,
+					predecessorId: scenarioRefreshPredecessor,
+					revision: currentProjectRevision,
+				},
+			},
+		});
+	const openRefreshScope = Boolean(
+		scenarioRefreshPredecessor &&
+		scopedRefreshEntry?.projectId === currentProjectId &&
+		scopedRefreshEntry?.identity === currentUser?.sub &&
+		scopedRefreshEntry.predecessorId === scenarioRefreshPredecessor &&
+		scopedRefreshEntry.revision === currentProjectRevision
+	);
+	const retryableApproval =
+		approvalContinuation.unresolved &&
+		approvalContinuation.stage === "prepare_scenarios" &&
+		approvalContinuation.pendingRequest?.baseRevision === currentProjectRevision;
+	const rebindReview =
+		APPROVAL_CONTINUATION_ENABLED &&
+		(reviewScope || (testReviewRoute && !savedCaseLink)) &&
+		currentUser?.sub &&
+		currentProject?.owner_user_id === currentUser.sub
+			? {
+					identity: currentUser.sub,
+					material: materialSync,
+					scopeCurrent: reviewScope,
+					scopePath: buildProjectWorkspacePath(navigationProjectId, "review"),
+					scenariosPath,
+					navigate,
+					request: (path, options) => apiRequest(path, options, true, { allowGuidanceRecovery: false }),
+					onUpdated: () => {
+						const operationScope = captureProjectOperationScope();
+						if (operationScope?.projectId !== navigationProjectId || operationScope?.userId !== currentUser.sub) return null;
+						return refreshCurrentProject({ hydrate: "if-changed", operationScope });
+					},
+				}
+			: null;
 	const openTraceabilityCase = (path, target) => {
 		navigate(`${location.pathname}${location.search}${location.hash}`, {
 			replace: true,
@@ -4329,6 +5437,14 @@ export default function App() {
 			},
 		});
 		navigate(path);
+	};
+	const openFindingCitation = (path, key) => {
+		const citation = { path, key, origin: locationPath, identity: currentUser.sub, snapshotId: savedSuite.snapshot_id };
+		navigate(locationPath, {
+			replace: true,
+			state: { ...location.state, priorityTestCase: null, traceabilityCase: null, findingCitation: citation },
+		});
+		navigate(path, { state: { findingCitation: citation } });
 	};
 	const compactReview = requirementsRoute || testReviewRoute;
 	const requirementSetupOpen =
@@ -4341,13 +5457,19 @@ export default function App() {
 	};
 	const reviewRequirementImport = async (action, payload) => {
 		const completed = await imports.mutate(action, payload);
-		if (!completed || action === "compare") return;
+		if (!completed || action === "compare") return completed;
 		setRequirementSetup({ projectId: navigationProjectId, open: action === "cancel" && !requirements.length });
-		setRequirementFocus({ projectId: navigationProjectId, target: action === "apply" ? "review" : "import" });
+		setRequirementFocus({ projectId: navigationProjectId, target: action === "apply" ? (inputsSources ? "scope" : "review") : "import" });
+		return completed;
 	};
 	const focusRequirementTarget = useCallback(() => {
 		if (!requirementsRoute || imports.preview || requirementFocus?.projectId !== navigationProjectId) return;
-		const target = requirementFocus.target === "review" ? requirementReviewHeading.current : requirementImportControl.current;
+		const target =
+			requirementFocus.target === "scope"
+				? reviewScopeAction.current
+				: requirementFocus.target === "review"
+					? requirementReviewHeading.current
+					: requirementImportControl.current;
 		if (!target) return;
 		target.focus({ preventScroll: true });
 		target.scrollIntoView({ block: "nearest" });
@@ -4357,7 +5479,12 @@ export default function App() {
 
 	const goPrev = () => moveProjectStep(-1);
 	const activeProjectNavigationTab = route.destination === "overview" ? 7 : activeTab === 2 ? 3 : activeTab;
-	const activeProjectDestinationLabel = tabs.find((tab) => tab.id === activeProjectNavigationTab)?.label || "Project";
+	const deliverWorkspace =
+		PROJECT_WORKSPACES_V2 && route.workspace === "deliver" ? PROJECT_WORKSPACES.find(({ id }) => id === "deliver") : null;
+	const deliverSection = deliverWorkspace?.sections.find(({ id }) => id === route.section);
+	const activeProjectDestinationLabel = deliverSection
+		? `${deliverWorkspace.label} · ${viewingSavedRun ? "Saved execution" : deliverSection.label}`
+		: tabs.find((tab) => tab.id === activeProjectNavigationTab)?.label || "Project";
 	const contextualTestCaseTask = selectContextualTask(orchestratorStatus, {
 		destination: PROJECT_DESTINATIONS.TEST_CASES,
 	}).primaryAction;
@@ -4366,6 +5493,7 @@ export default function App() {
 		: null;
 	const hasOrchestratorRecommendations = Boolean(Array.isArray(orchestratorStatus?.next_actions) && orchestratorStatus.next_actions.length);
 	const allowLegacyTestCaseMutations =
+		!replacesLegacyGeneration &&
 		(upstreamChangedForImpact ||
 			((!useCasesStageState.current_snapshot_id || useCasesHumanApproved) &&
 				hasApprovedGenerationScope(currentProject) &&
@@ -4375,7 +5503,9 @@ export default function App() {
 		!isLoadingOrchestrator &&
 		orchestratorStatus?.project_revision === currentProjectRevision;
 	const { billingContactEmail, billingStatusItems, statusUsageItems, pilotAlert } = useBillingStatus(billingEntitlements, usageSummary);
-	const workflowShellClassName = ["workflow-shell", isWorkflowNavCollapsed ? "nav-collapsed" : ""].filter(Boolean).join(" ");
+	const workflowShellClassName = PROJECT_WORKSPACES_V2
+		? "workflow-shell project-workspaces-v2"
+		: `workflow-shell${isWorkflowNavCollapsed ? " nav-collapsed" : ""}`;
 	const currentAuthProviderLabel = activeAuthProvider ? getAuthProviderLabel(activeAuthProvider) : "";
 	const jiraSettings = {
 		jiraConnected,
@@ -4487,7 +5617,15 @@ export default function App() {
 				azureDevOpsSettings={azureDevOpsSettings}
 			/>
 
-			<GlobalAppShell route={route} navigate={navigate} controls={navigationControls} compactControls={isCompactWorkflowNavigation}>
+			<GlobalAppShell
+				route={route}
+				navigate={navigate}
+				controls={navigationControls}
+				compactControls={isCompactWorkflowNavigation}
+				headerCollapsed={collapsibleAppMenu && !isAppMenuOpen}
+				headerRef={appMenuHeaderRef}
+				onDismissHeader={collapsibleAppMenu && isAppMenuOpen ? closeAppMenu : undefined}
+			>
 				{route.kind === "global" ? (
 					route.destination === "home" ? (
 						<HomePage
@@ -4575,29 +5713,37 @@ export default function App() {
 					<ProjectLoadingPage projectId={route.projectId} />
 				) : (
 					<div className={workflowShellClassName}>
-						<WorkflowNavigationDrawer
-							tabs={tabs}
-							activeTab={activeProjectNavigationTab}
-							onTabChange={selectWorkflowTab}
-							statusByTabId={workflowNavStatusByTabId}
-							isCollapsed={isWorkflowNavCollapsed}
-							isCompact={isCompactWorkflowNavigation}
-							onToggleCollapsed={toggleWorkflowNavCollapsed}
-							onRequestClose={closeCompactWorkflowNavigation}
-						/>
+						{PROJECT_WORKSPACES_V2 ? (
+							<ProjectWorkspaceNavigation
+								route={route}
+								navigate={navigateWorkspace}
+								counts={savedArtifactCounts}
+								reviewEntrySection={reviewEntrySection}
+								reviewFindings={reviewFindings}
+								appMenu={collapsibleAppMenu ? { open: isAppMenuOpen, toggle: toggleAppMenu, toggleRef: appMenuToggleRef } : null}
+							/>
+						) : (
+							<WorkflowNavigationDrawer
+								tabs={tabs}
+								activeTab={activeProjectNavigationTab}
+								onTabChange={selectWorkflowTab}
+								statusByTabId={workflowNavStatusByTabId}
+								isCollapsed={isWorkflowNavCollapsed}
+								isCompact={isCompactWorkflowNavigation}
+								onToggleCollapsed={toggleWorkflowNavCollapsed}
+								onRequestClose={closeCompactWorkflowNavigation}
+							/>
+						)}
 
 						{route.destination === "overview" ? (
 							<ProjectOverviewPage
 								project={currentProject}
 								status={orchestratorStatus}
-								counts={{
-									requirements: requirements.length,
-									scenarios: (currentProject.current_snapshots?.use_cases?.payload?.coverage_plan || []).reduce(
-										(sum, group) => sum + (group.scenarios?.length || 0),
-										0
-									),
-									testCases: testCases.length,
-								}}
+								counts={
+									PROJECT_WORKSPACES_V2
+										? savedArtifactCounts
+										: { ...savedArtifactCounts, requirements: requirements.length, testCases: testCases.length }
+								}
 								testCaseReview={testCaseReview}
 								testCasesNeedSetup={testCasesNeedSetup}
 								exportLocked={exportGateLocked}
@@ -4624,11 +5770,22 @@ export default function App() {
 								identity={currentUser?.sub || ""}
 								request={apiRequest}
 								navigate={navigate}
+								scopePath={PROJECT_WORKSPACES_V2 ? buildProjectWorkspacePath(navigationProjectId, "review") : undefined}
 								onDecisionCommitted={handleUseCaseReviewCommitted}
 								onGenerated={handleUseCasesGenerated}
-								generationDisabled={testCaseActionDisabled || isGenerating}
+								generationDisabled={testCaseActionDisabled || isGenerating || continuationBusy || approvalContinuation.unresolved}
+								continuationPanel={continuationPanel}
+								continuation={APPROVAL_CONTINUATION_ENABLED ? approvalContinuation : null}
+								generateOnApproval={generateOnScenarioApproval}
+								generationTemplate={generationTemplate}
+								scopedRefresh={useScopedScenarioRefreshFlow ? scenarioRefresh : null}
+								openRefreshScope={openRefreshScope}
+								materialSyncState={
+									materialSyncRebindRequired ? "requires_rebind" : reboundSyncPlan && !useCasesStageState.stale ? "rebound" : null
+								}
+								contextRefreshRequired={contextRefreshRequired}
 								onReloadLatest={() => reloadLatestUseCases(currentProject.project_id)}
-								onBack={goPrev}
+								onBack={PROJECT_WORKSPACES_V2 ? openScope : goPrev}
 								onNext={goNext}
 							/>
 						) : (
@@ -4640,12 +5797,12 @@ export default function App() {
 								tabIndex={-1}
 							>
 								<ProjectPageHeader
-									title={activeProjectDestinationLabel}
+									title={inputsSources ? "Inputs" : reviewScope ? "Review scope" : activeProjectDestinationLabel}
 									compact={compactReview}
 									project={currentProject}
 									navigate={navigate}
 									actions={
-										requirementsRoute && !imports.preview ? (
+										requirementsRoute && !reviewScope && !imports.preview ? (
 											<div className="workbench-actions">
 												{imports.pending.length === 1 && (
 													<Button
@@ -4678,8 +5835,12 @@ export default function App() {
 												>
 													{requirementSetupOpen ? "Hide import setup" : "Import requirements"}
 												</Button>
-												{requirements.length > 0 &&
-													(reviewPendingRequirementCount > 0 ? (
+												{inputsSources ? (
+													<Button ref={reviewScopeAction} size="compact" onClick={openScope} disabled={!requirements.length}>
+														Review scope
+													</Button>
+												) : requirements.length > 0 ? (
+													reviewPendingRequirementCount > 0 ? (
 														<Button size="compact" onClick={focusPendingRequirements}>
 															Review pending requirements
 														</Button>
@@ -4687,8 +5848,39 @@ export default function App() {
 														<Button size="compact" onClick={goNext}>
 															Continue to Context
 														</Button>
-													))}
+													)
+												) : null}
 											</div>
+										) : reviewScope && !imports.preview ? (
+											materialSyncRebindRequired ||
+											budgetStopsStage("prepare_scenarios", projectStageState.requirements?.current_snapshot_id) ||
+											(reboundSyncPlan && !useCasesStageState.stale) ||
+											(continuationRetryAvailable &&
+												approvalContinuation.stage === "prepare_scenarios") ? null : !useScopedScenarioRefreshFlow &&
+											  approvalContinuation.available &&
+											  (!useCasesStageState.current_snapshot_id || useCasesStageState.stale) ? (
+												<Button
+													size="compact"
+													onClick={() => void saveRequirementReviews(proposedScopeApproval, { prepareScenarios: true })}
+													disabled={
+														requirementActionDisabled ||
+														continuationBusy ||
+														(approvalContinuation.unresolved && !retryableApproval) ||
+														!proposedScopeApproval.length ||
+														contextRefreshRequired
+													}
+												>
+													{retryableApproval ? "Retry scope approval request" : "Approve scope and prepare scenarios"}
+												</Button>
+											) : (
+												<Button
+													size="compact"
+													onClick={canOpenScopedRefresh ? openScopedRefresh : () => navigate(scenariosPath)}
+													disabled={!hasApprovedGenerationScope(currentProject) && !scenarioRefresh.attempt && !scenarioRefresh.pending}
+												>
+													{canOpenScopedRefresh ? "Review refresh scope" : "Review scenarios"}
+												</Button>
+											)
 										) : route.destination === "test-cases" && !savedCaseLink ? (
 											<div className="workbench-actions">
 												{testReviewRoute && testCases.length > 0 && exportGateLocked && (
@@ -4721,22 +5913,44 @@ export default function App() {
 									}
 								/>
 
-								{!savedCaseLink && ["requirements", "test-cases", "automation"].includes(route.destination) && (
+								{reviewScope && !imports.preview && contextRefreshRequired && (
+									<Alert tone="warning" className="compact-readiness" role="status">
+										Saved context is stale.{" "}
+										<RouteLink to={buildProjectWorkspacePath(navigationProjectId, "inputs", "context")} navigate={navigate}>
+											Open Context
+										</RouteLink>{" "}
+										and select Analyze Context before preparing scenarios.
+									</Alert>
+								)}
+								{requirementsRoute && !reviewScope && (
+									<RequirementExtractionStatus
+										status={requirementExtraction}
+										submitting={submittingRequirementPreview}
+										extractionError={imports.extractionError}
+										requirementsSnapshotId={projectSnapshots.requirements?.snapshot_id}
+									/>
+								)}
+								{(reviewScope ||
+									(testReviewRoute && !savedCaseLink && (continuationResultStage === "test_cases" || showSavedPlanGeneration))) &&
+									continuationPanel}
+								{!inputsSources && !savedCaseLink && ["requirements", "test-cases", "automation"].includes(route.destination) && (
 									<ProjectSyncStatus
-										key={`sync-${navigationProjectId}`}
+										key={`sync-${navigationProjectId}-${rebindReview?.identity || "legacy"}`}
 										compact={compactReview}
 										project={currentProject}
 										request={apiRequest}
+										rebind={rebindReview}
 										onUpdated={() => openProject(navigationProjectId, { silent: true })}
 									/>
 								)}
-								{!savedCaseLink && ["requirements", "test-cases"].includes(route.destination) && (
+								{!inputsSources && !reviewScope && !savedCaseLink && ["requirements", "test-cases"].includes(route.destination) && (
 									<ClarificationScopeNotice
 										project={currentProject}
-										onOpen={() => navigate(buildProjectPath(navigationProjectId, "context"))}
+										onOpen={() => (PROJECT_WORKSPACES_V2 ? openScope() : navigate(buildProjectPath(navigationProjectId, "context")))}
 									/>
 								)}
-								{["requirements", "test-cases", "automation"].includes(route.destination) &&
+								{!inputsSources &&
+									["requirements", "test-cases", "automation"].includes(route.destination) &&
 									!(requirementsRoute && (requirements.length || imports.preview)) &&
 									!savedCaseLink &&
 									!(testReviewRoute && testCases.length) && (
@@ -4749,41 +5963,45 @@ export default function App() {
 										/>
 									)}
 
-								<OrchestratorCockpitPanel
-									currentProject={currentProject}
-									status={orchestratorStatus}
-									currentDestination={route.destination}
-									hasTestCases={hasExistingTestCaseBaseline}
-									hidden={
-										viewingSavedCase ||
-										(route.destination === PROJECT_DESTINATIONS.TEST_CASES && activeTab === 2) ||
-										(requirementsRoute && Boolean(imports.preview))
-									}
-									compact={compactReview}
-									hidePrimary={Boolean(
-										reviewPendingRequirementCount &&
-										requirementReviewTask?.action === "approve" &&
-										requirementReviewTask.enabled &&
-										!requirementReviewTask.blockers?.length
-									)}
-									isLoading={isLoadingOrchestrator}
-									error={orchestratorError}
-									authActionDisabled={authActionDisabled}
-									actionBusy={orchestratorActionBusy}
-									actionDisabled={orchestratorActionDisabled}
-									focusFallbackRef={workflowMainRef}
-									onAction={handleOrchestratorAction}
-								/>
+								{!savedFileReportLink && !viewingSavedRun && (
+									<OrchestratorCockpitPanel
+										currentProject={currentProject}
+										status={orchestratorStatus}
+										currentDestination={route.destination}
+										hasTestCases={hasExistingTestCaseBaseline}
+										hidden={
+											viewingSavedCase ||
+											(route.destination === PROJECT_DESTINATIONS.TEST_CASES && activeTab === 2) ||
+											(requirementsRoute && Boolean(imports.preview)) ||
+											inputsSources
+										}
+										compact={compactReview}
+										hidePrimary={Boolean(
+											(replacesLegacyGeneration && contextualTestCaseTask?.action === "generate") ||
+											(reviewPendingRequirementCount &&
+												requirementReviewTask?.action === "approve" &&
+												requirementReviewTask.enabled &&
+												!requirementReviewTask.blockers?.length)
+										)}
+										isLoading={isLoadingOrchestrator}
+										error={orchestratorError}
+										authActionDisabled={authActionDisabled}
+										actionBusy={orchestratorActionBusy}
+										actionDisabled={orchestratorActionDisabled}
+										focusFallbackRef={workflowMainRef}
+										onAction={handleOrchestratorAction}
+									/>
+								)}
 
-								<div className="tab-content">
-									{activeTab === 0 && (
+								<div className={inputsSources && !imports.preview ? "tab-content project-intake" : "tab-content"}>
+									{activeTab === 0 && !reviewScope && (
 										<section className="panel requirement-workspace" id="requirement-import-setup" hidden={!requirementSetupOpen}>
 											<h2 className="panel-title">Upload Requirements</h2>
 											<p className="panel-description">
 												Import requirements, compare them with the current project, and apply reviewed changes. Existing requirements remain
 												until you apply an update.
 											</p>
-											{imports.extractionError && (
+											{imports.extractionError && !requirementExtraction.managed && (
 												<Alert tone="danger" role="alert">
 													{imports.extractionError}
 												</Alert>
@@ -4814,8 +6032,11 @@ export default function App() {
 														<label>Requirements file</label>
 														<Input type="file" accept=".md,.docx,.xlsx" onChange={(e) => setFile(e.target.files?.[0] || null)} />
 													</Field>
-													<Button onClick={() => parseRequirements(false)} disabled={!file || isParsing || requirementActionDisabled}>
-														{isParsing ? "⏳ Parsing..." : "Parse Requirements"}
+													<Button
+														onClick={() => parseRequirements(false)}
+														disabled={!file || isParsing || requirementActionDisabled || requirementIntakeBlocked}
+													>
+														{showParsingProgress ? "⏳ Parsing..." : "Parse Requirements"}
 													</Button>
 												</div>
 											) : requirementSourceMode === "paste" ? (
@@ -4834,9 +6055,9 @@ export default function App() {
 													<DraftRecoveryNotice draft={pasteDraft} />
 													<Button
 														onClick={() => parseRequirements(false)}
-														disabled={!pasteDraft.value.trim() || isParsing || requirementActionDisabled}
+														disabled={!pasteDraft.value.trim() || isParsing || requirementActionDisabled || requirementIntakeBlocked}
 													>
-														{isParsing ? "Parsing…" : "Parse Requirements"}
+														{showParsingProgress ? "Parsing…" : "Parse Requirements"}
 													</Button>
 												</div>
 											) : requirementSourceMode === "jira" ? (
@@ -4975,9 +6196,13 @@ export default function App() {
 														<div className="panel-form button-row jira-import-actions">
 															<Button
 																onClick={importRequirementsFromJira}
-																disabled={!selectedJiraIssueKey || isImportingFromJira || requirementActionDisabled}
+																disabled={
+																	!selectedJiraIssueKey || isImportingFromJira || requirementActionDisabled || requirementIntakeBlocked
+																}
 															>
-																{isImportingFromJira ? "⏳ Importing..." : `Import ${selectedJiraIssue?.key || jiraIssueType || "issue"}`}
+																{isImportingFromJira && !intakeInterrupted
+																	? "⏳ Importing..."
+																	: `Import ${selectedJiraIssue?.key || jiraIssueType || "issue"}`}
 															</Button>
 															{selectedJiraIssue ? (
 																<span className="helper-text">
@@ -5125,9 +6350,14 @@ export default function App() {
 														<div className="panel-form button-row jira-import-actions">
 															<Button
 																onClick={importRequirementsFromAzureDevOps}
-																disabled={!selectedAzureDevOpsWorkItemId || isImportingFromAzureDevOps || requirementActionDisabled}
+																disabled={
+																	!selectedAzureDevOpsWorkItemId ||
+																	isImportingFromAzureDevOps ||
+																	requirementActionDisabled ||
+																	requirementIntakeBlocked
+																}
 															>
-																{isImportingFromAzureDevOps
+																{isImportingFromAzureDevOps && !intakeInterrupted
 																	? "⏳ Importing..."
 																	: `Import ${selectedAzureDevOpsWorkItem ? `#${selectedAzureDevOpsWorkItem.work_item_id}` : azureDevOpsWorkItemType || "work item"}`}
 															</Button>
@@ -5166,11 +6396,12 @@ export default function App() {
 											)}
 										</section>
 									)}
-									{activeTab === 0 && imports.preview && (
+									{activeTab === 0 && !reviewScope && imports.preview && (
 										<>
 											<RequirementImportReview
 												key={`${imports.preview.import_id}:${imports.preview.base_project_revision}`}
 												preview={imports.preview}
+												identity={PROJECT_WORKSPACES_V2 ? currentUser?.sub : ""}
 												revision={currentProjectRevision}
 												busy={imports.busy}
 												error={imports.error}
@@ -5182,7 +6413,16 @@ export default function App() {
 											)}
 										</>
 									)}
-									{activeTab === 0 && !imports.preview && (
+									{reviewScope && imports.preview && (
+										<p role="status">
+											A source comparison is open. Finish or cancel it in{" "}
+											<RouteLink to={buildProjectWorkspacePath(navigationProjectId, "inputs")} navigate={navigate}>
+												Inputs
+											</RouteLink>{" "}
+											before reviewing the scope.
+										</p>
+									)}
+									{activeTab === 0 && !inputsSources && !imports.preview && (
 										<section className="panel requirement-workspace">
 											{imports.error && <p role="alert">{imports.error}</p>}
 											{imports.message && <p role="status">{imports.message}</p>}
@@ -5192,6 +6432,7 @@ export default function App() {
 												headingRef={requirementReviewHeading}
 												reviewRequest={requirementReviewRequest?.projectId === navigationProjectId ? requirementReviewRequest : null}
 												requirements={requirements}
+												scoped={reviewScope}
 												approvedRequirementCount={approvedRequirementCount}
 												loadHistory={(uid) => imports.read(`/projects/${currentProjectId}/requirements/${uid}/history`)}
 												retiredRequirements={currentProject?.current_snapshots?.requirements?.payload?.retired_requirements || []}
@@ -5201,13 +6442,24 @@ export default function App() {
 												onApproveNonRejected={() =>
 													bulkUpdateRequirementReviewStatus(
 														"Approved",
-														(requirement) => getRequirementReviewStatus(requirement) !== "Rejected"
+														(requirement) =>
+															getRequirementReviewStatus(requirement) !== "Rejected" &&
+															(!reviewScope || !["open", "deferred", "excluded"].includes(requirement.clarification_status))
 													)
 												}
 												onMarkAllNeedsReview={() => bulkUpdateRequirementReviewStatus("Needs Review")}
 												onReviewStatusChange={updateRequirementReviewStatus}
 												onQualityFlagToggle={toggleRequirementQualityFlag}
 											/>
+
+											{reviewScope && (
+												<ProjectSyncPanel
+													key={`scope-sync-${navigationProjectId}`}
+													project={currentProject}
+													request={apiRequest}
+													onUpdated={() => openProject(navigationProjectId, { silent: true })}
+												/>
+											)}
 
 											{hasJiraRequirements && (
 												<div className="jira-sync-panel">
@@ -5458,11 +6710,14 @@ export default function App() {
 													/>
 													<div className="feedback-actions">
 														<Button
-															onClick={() => parseRequirements(true)}
-															disabled={!reqFeedback.trim() || isParsing || requirementActionDisabled}
+															onClick={() => {
+																if (reviewScope) navigate(buildProjectWorkspacePath(navigationProjectId, "inputs"));
+																void parseRequirements(true);
+															}}
+															disabled={!reqFeedback.trim() || isParsing || requirementActionDisabled || requirementIntakeBlocked}
 															className="feedback-button"
 														>
-															{isParsing ? "⏳ Refining Requirements..." : "🔄 Implement Changes"}
+															{showParsingProgress ? "⏳ Refining Requirements..." : "🔄 Implement Changes"}
 														</Button>
 													</div>
 												</Disclosure>
@@ -5470,7 +6725,7 @@ export default function App() {
 										</section>
 									)}
 
-									{activeTab === 0 && (requirements.length > 0 || imports.preview) && (
+									{activeTab === 0 && !inputsSources && (requirements.length > 0 || imports.preview) && (
 										<div className="workbench-support">
 											<GenerationGuidance
 												compact
@@ -5482,34 +6737,51 @@ export default function App() {
 										</div>
 									)}
 
-									{activeTab === 1 && (
+									{inputsSources && imports.error && <p role="alert">{imports.error}</p>}
+									{inputsSources && imports.message && <p role="status">{imports.message}</p>}
+									{inputsSources && (
+										<TestingIntentPanel
+											project={currentProject}
+											identity={currentUser?.sub || ""}
+											onSave={saveTestingIntent}
+											onReload={reloadTestingIntent}
+											disabled={authActionDisabled || Boolean(imports.preview) || isAnalyzingContext}
+										/>
+									)}
+									{(activeTab === 1 || inputsSources) && (
 										<ContextInputsPanel
 											project={currentProject}
 											request={apiRequest}
 											projectId={navigationProjectId}
-											prerequisiteSearch={new URLSearchParams(location.search).has("prerequisite") ? location.search : ""}
+											identity={currentUser?.sub}
+											executionFindingsLink={executionFindingsLink}
+											navigate={navigate}
+											prerequisiteSearch={prerequisiteSearch}
+											focusQualityFeedback={location.hash === "#quality-feedback-heading"}
 											onProjectUpdated={() => openProject(navigationProjectId, { silent: true })}
-											appLink={appLink}
-											setAppLink={setAppLink}
-											prototypeLink={prototypeLink}
-											setPrototypeLink={setPrototypeLink}
-											diagramLinks={diagramLinks}
-											setDiagramLinks={setDiagramLinks}
-											imageLinks={imageLinks}
-											setImageLinks={setImageLinks}
-											contextNotes={contextNotes}
-											setContextNotes={setContextNotes}
+											{...visibleContextForm}
+											setAppLink={PROJECT_WORKSPACES_V2 ? setContextDraftField("appLink") : setAppLink}
+											setPrototypeLink={PROJECT_WORKSPACES_V2 ? setContextDraftField("prototypeLink") : setPrototypeLink}
+											setDiagramLinks={PROJECT_WORKSPACES_V2 ? setContextDraftField("diagramLinks") : setDiagramLinks}
+											setImageLinks={PROJECT_WORKSPACES_V2 ? setContextDraftField("imageLinks") : setImageLinks}
+											setContextNotes={PROJECT_WORKSPACES_V2 ? setContextDraftField("contextNotes") : setContextNotes}
+											contextDraft={PROJECT_WORKSPACES_V2 ? contextDraft : null}
+											contextDraftChanged={contextDraftChanged}
+											contextStale={Boolean(projectStageState.context?.stale)}
+											contextSaveBlocked={PROJECT_WORKSPACES_V2 && Boolean(imports.preview)}
+											embedded={inputsSources}
 											hasContextInputs={hasContextInputs}
 											analyzeContext={analyzeContext}
 											isAnalyzingContext={isAnalyzingContext}
 											contextAnalysisError={contextAnalysisError}
 											authActionDisabled={authActionDisabled}
-											enrichedContext={enrichedContext}
+											enrichedContext={PROJECT_WORKSPACES_V2 ? contextSnapshot?.payload : enrichedContext}
 											resetContextAnalysis={resetContextAnalysis}
-											selectedArtifactSourceIds={selectedArtifactSourceIds}
-											setSelectedArtifactSourceIds={setSelectedArtifactSourceIds}
+											setSelectedArtifactSourceIds={
+												PROJECT_WORKSPACES_V2 ? setContextDraftField("selectedArtifactSourceIds") : setSelectedArtifactSourceIds
+											}
 											goPrev={goPrev}
-											goNext={goNext}
+											goNext={PROJECT_WORKSPACES_V2 ? openScope : goNext}
 										/>
 									)}
 
@@ -5528,6 +6800,9 @@ export default function App() {
 											key={JSON.stringify([currentUser.sub, navigationProjectId, savedCaseLink.snapshotId, savedCaseLink.caseId])}
 											projectId={navigationProjectId}
 											{...savedCaseLink}
+											savedStep={readSavedCaseStep(location.hash)}
+											onBackToFinding={openedFindingCitation ? back : undefined}
+											onBackToFileReport={openedReportCase ? back : undefined}
 											request={apiRequest}
 											navigate={navigate}
 										/>
@@ -5536,34 +6811,161 @@ export default function App() {
 									{activeTab === 3 && !savedCaseLink && (
 										<section className={`panel test-generation-panel ${testCases.length ? "has-test-cases" : ""}`}>
 											{!testCases.length && <h2 className="panel-title">Generate Test Cases</h2>}
-											<TestCaseReadiness
-												project={currentProject}
-												status={orchestratorStatus}
-												unavailable={Boolean(orchestratorError) || isLoadingOrchestrator}
-												caseCount={testCases.length}
-												taskCount={generationTasks.length}
-												onReview={selectWorkflowTab}
+											{reviewFindingsRequest.length > 0 && !viewingQueuedFindings && (
+												<p role="status">The saved suite for this findings link is no longer current.</p>
+											)}
+											{suiteQualitySummary}
+											<ScopedImpactStatus
+												application={scopedImpact}
+												projectId={currentProjectId}
+												analysisId={impactAnalysisId}
+												revision={currentProjectRevision}
+												navigate={navigate}
+												disabled={testCaseActionDisabled || impactApplyBlockedByApproval}
 											/>
-											{savedSuiteReviewPending && (
-												<div className={`generation-gate-card ${savedSuiteInputsReady ? "ready" : "blocked"}`}>
+											{repairReviewRoute && <SelectedCaseRepairStatus repair={selectedRepair} currentSnapshotId={repairSnapshotId} />}
+											{repairReviewRoute && selectedRepair.result && (
+												<SavedRepairEvidence
+													key={JSON.stringify([currentUser.sub, currentProjectId, selectedRepair.result.request_id])}
+													result={selectedRepair.result}
+													projectId={currentProjectId}
+													request={apiRequest}
+													navigate={navigate}
+												/>
+											)}
+											{!replacesLegacyGeneration && (
+												<TestCaseReadiness
+													project={currentProject}
+													status={orchestratorStatus}
+													unavailable={Boolean(orchestratorError) || isLoadingOrchestrator}
+													caseCount={testCases.length}
+													taskCount={generationTasks.length}
+													onReview={selectWorkflowTab}
+												/>
+											)}
+											<div
+												className={`saved-suite-review-controls${compactSavedSuiteReview ? " compact-saved-suite-review-controls" : ""}`}
+											>
+												{showSavedReviewRecovery && (
+													<section
+														className={`generation-gate-card${compactReviewStatus ? " compact-saved-review-recovery" : ""}`}
+														aria-label="Saved suite review recovery"
+													>
+														<div>
+															<h3>Saved suite review recovery</h3>
+															{(!savedReviewError || savedReview.busy || savedReview.attempt) && (
+																<p role="status">{savedReviewStatusMessage(savedReview, sharedDraftBusy)}</p>
+															)}
+															{savedReview.attempt &&
+																(savedReview.attempt.source_snapshot_id !== savedSuite?.snapshot_id || testCaseStageState.stale) && (
+																	<p>This attempt uses an earlier source revision.</p>
+																)}
+															{savedReview.attempt && (
+																<Disclosure>
+																	<summary>Saved review details</summary>
+																	<p>
+																		Saved suite <code>{savedReview.attempt.source_snapshot_id}</code>
+																	</p>
+																	<p>
+																		Request <code>{savedReview.attempt.request_id}</code>
+																	</p>
+																</Disclosure>
+															)}
+															{savedReviewError && !savedReview.busy && <p role="alert">{savedReviewError}</p>}
+														</div>
+														<div className="workbench-actions">
+															<Button
+																variant="secondary"
+																size="compact"
+																disabled={savedReview.busy || savedSuiteReviewState?.busy}
+																onClick={() => void checkSavedSuiteReview(captureProjectOperationScope())}
+															>
+																Check saved review status
+															</Button>
+															{savedReview.attempt && (
+																<Button
+																	variant="secondary"
+																	size="compact"
+																	disabled={Boolean(savedReview.busy || savedReviewError || savedSuiteReviewState?.busy)}
+																	onClick={() => void checkSavedSuiteReview(captureProjectOperationScope(), { release: true })}
+																>
+																	{savedReview.attempt.state === "interrupted" ? "Acknowledge and release" : "Cancel saved review"}
+																</Button>
+															)}
+														</div>
+													</section>
+												)}
+												{savedSuiteReviewPending && (
+													<section
+														className={`generation-gate-card ${savedSuiteInputsReady ? "ready" : "blocked"}`}
+														aria-label={syncDraftSuite ? "Project Sync suite review" : undefined}
+													>
+														<div role="status">
+															<strong>
+																{savedSuiteReviewState?.busy
+																	? "Reviewing saved test cases…"
+																	: syncDraftSuite
+																		? "Sync suite ready for independent review"
+																		: "Saved suite needs review"}
+															</strong>
+															<p>
+																{savedSuiteInputsReady
+																	? syncDraftSuite
+																		? "Assess the saved cases against the approved scenarios and accepted correction. The saved steps and case versions stay the same."
+																		: reassessSavedProof
+																			? "The previous assessment needs to be checked again. Review these saved cases against the current assessment rules."
+																			: "Check the saved cases against current requirements and Use Cases. The case steps and versions stay the same."
+																	: "Review current Requirements and Use Cases or resolve upstream changes first."}
+															</p>
+														</div>
+														{savedSuiteReviewState?.error && <p role="alert">{savedSuiteReviewState.error}</p>}
+														<Button onClick={reviewSavedSuite} disabled={savedSuiteReviewDisabled || savedSuiteReviewState?.busy}>
+															Review saved suite
+														</Button>
+													</section>
+												)}
+											</div>
+											{showSyncDraftReview && !savedSuiteReviewPending && (
+												<section className="generation-gate-card blocked" aria-label="Project Sync suite review">
 													<div role="status">
-														<strong>{savedSuiteReviewState?.busy ? "Reviewing saved test cases…" : "Saved suite needs review"}</strong>
+														<strong>
+															{syncDraftSuperseded
+																? "Earlier Sync draft"
+																: syncDraftNeedsScenarioApproval
+																	? "Sync suite awaits scenario approval"
+																	: "Sync draft saved"}
+														</strong>
 														<p>
-															{savedSuiteInputsReady
-																? "Check the saved cases against current requirements and Use Cases. The case steps and versions stay the same."
-																: "Review current Requirements and Use Cases or resolve upstream changes first."}
+															{syncDraftSuperseded
+																? "These cases are saved evidence from an earlier project update."
+																: syncDraftNeedsScenarioApproval
+																	? "Approve the matching scenario plan before reviewing the saved suite."
+																	: "Independent review requires verified evidence for this draft and its current sources."}
 														</p>
 													</div>
-													{savedSuiteReviewState?.error && <p role="alert">{savedSuiteReviewState.error}</p>}
-													<Button onClick={reviewSavedSuite} disabled={savedSuiteReviewDisabled || savedSuiteReviewState?.busy}>
-														Review saved suite
-													</Button>
-												</div>
+													{syncDraftNeedsScenarioApproval ? (
+														<RouteLink to={scenariosPath} navigate={navigate}>
+															Review matching scenarios
+														</RouteLink>
+													) : (
+														testCases.length > 0 && (
+															<Button variant="secondary" size="compact" onClick={() => openCaseResults()}>
+																View saved cases
+															</Button>
+														)
+													)}
+												</section>
 											)}
-											{savedSuiteReviewed && (
+											{savedSuiteReviewed && (!savedDesignNeedsDraft || !savedSuite.approved) && (
 												<div className={`generation-gate-card ${savedSuite.approved ? "ready" : "blocked"}`} role="status">
 													<div>
-														<strong>{savedSuite.approved ? "Saved suite review passed." : "Saved suite review needs attention."}</strong>
+														<strong>
+															{syncSuiteReviewSaved
+																? "Saved Sync suite review recorded."
+																: savedSuite.approved
+																	? "Saved suite review passed."
+																	: "Saved suite review needs attention."}
+														</strong>
 														<p>{savedSuite.payload?.review?.summary}</p>
 													</div>
 												</div>
@@ -5578,11 +6980,13 @@ export default function App() {
 												<div className={`generation-gate-card ${canGenerateFromApprovedRequirements ? "ready" : "blocked"}`}>
 													<div>
 														<strong>
-															{isApplyingImpactUpdate
-																? "Applying accepted recommendations"
-																: impactAnalysis && !impactStageState.stale
-																	? "Review impact recommendations"
-																	: "Existing suite needs impact analysis"}
+															{scopedImpact?.pending && !scopedImpact.submitting && scopedImpact.attempt?.state !== "running"
+																? "Check pending impact application"
+																: isApplyingImpactUpdate
+																	? "Applying accepted recommendations"
+																	: impactAnalysis && !impactStageState.stale
+																		? "Review impact recommendations"
+																		: "Existing suite needs impact analysis"}
 														</strong>
 														<p>
 															{approvedRequirementCount} approved • {reviewPendingRequirementCount} pending review •{" "}
@@ -5679,6 +7083,7 @@ export default function App() {
 													</TabList>
 													<TabPanel
 														id="generate-result-panel"
+														data-review-findings-entry={viewingQueuedFindings ? "" : undefined}
 														className="generate-result-panel"
 														role="tabpanel"
 														aria-label={generateResultTabs.find((tab) => tab.id === activeGenerateResultTab)?.label || "Generation result"}
@@ -5689,14 +7094,31 @@ export default function App() {
 																	identity={currentUser?.sub}
 																	projectId={currentProjectId}
 																	snapshotId={sourceCaseSnapshot}
+																	trustedRepairOnly={trustedRepairOnly}
 																	reportedCase={reportedCase}
 																	summary={currentProject?.current_snapshots?.test_cases?.payload?.scoped_refinement}
-																	onClearReport={() => setReportedCase(null)}
-																	key={sourceCaseSnapshot}
+																	onClearReport={clearReport}
+																	key={JSON.stringify([currentUser?.sub, sourceCaseSnapshot])}
 																	review={testCaseReview}
 																	findings={testCaseFindings}
 																	needsOnlySetup={testCasesNeedSetup}
 																	assessment={substantiveAssessment}
+																	grouped={PROJECT_WORKSPACES_V2 && testReviewRoute}
+																	savedSuite={
+																		savedSuite &&
+																		savedSuite.project_id === currentProjectId &&
+																		savedSuite.snapshot_id === testCaseStageState.current_snapshot_id
+																			? savedSuite
+																			: null
+																	}
+																	savedSuiteStale={Boolean(testCaseStageState.stale)}
+																	navigate={navigate}
+																	onOpenCitation={openFindingCitation}
+																	returnCitation={findingCitationReturn}
+																	onCitationReturnHandled={() => {
+																		if (!viewingQueuedFindings) setActiveGenerateResultTab("improve");
+																		setPendingFindingCitation(null);
+																	}}
 																	canReviewSavedSuite={savedSuiteReviewPending && !savedSuiteReviewDisabled}
 																	prerequisiteSnapshotId={
 																		projectStageState.test_cases?.stale ? null : currentProject?.current_snapshots?.test_cases?.snapshot_id
@@ -5770,11 +7192,39 @@ export default function App() {
 																	projectId={currentProjectId}
 																	savedSuite={savedSuite}
 																	snapshotId={sourceCaseSnapshot}
-																	onReport={(testCase) => {
-																		setReportedCase(testCase);
-																		setActiveGenerateResultTab("improve");
-																		focusResultContent.current = true;
-																	}}
+																	onReport={
+																		trustedRepairOnly
+																			? undefined
+																			: (testCase) => {
+																					setReportEntry({ source: sourceCaseSnapshot, identity: currentUser?.sub, testCase });
+																					setActiveGenerateResultTab("improve");
+																					focusResultContent.current = true;
+																				}
+																	}
+																	onReadCase={repairReviewRoute ? readSelectedRepairCase : undefined}
+																	renderSelectedCaseRepair={(testCase, savedPath) =>
+																		repairReviewRoute &&
+																		repairSnapshotId &&
+																		savedPath &&
+																		testCase.artifact_version_id &&
+																		!testCaseStageState.stale && (
+																			<SelectedCaseRepair
+																				key={`${repairSnapshotId}:${testCase.id}`}
+																				repair={
+																					repairReaderCaseId === testCase.id
+																						? selectedRepair
+																						: { ...selectedRepair, statusFresh: false, targets: [] }
+																				}
+																				disabled={
+																					testCaseActionDisabled ||
+																					isGenerating ||
+																					savedSuiteReviewState?.busy ||
+																					savedReview.attempt ||
+																					sharedDraftBusy
+																				}
+																			/>
+																		)
+																	}
 																	key={`${sourceCaseSnapshot}:${activeReviewCaseScope?.key || (changedTestCaseIds ? "changed" : "all")}`}
 																	changedIds={changedTestCaseIds}
 																	onClearChanged={() => setChangedTestCaseIds(null)}
@@ -5784,10 +7234,15 @@ export default function App() {
 																	qualityIssues={testCaseReview?.blocking_issues || []}
 																	requirements={requirements}
 																	substantiveAssessment={substantiveAssessment}
-																	selectedId={selectedTestCaseId}
+																	selectedId={selectedPriorityCaseExpired ? null : selectedTestCaseId}
 																	setSelectedId={setSelectedTestCaseId}
-																	findingCaseId={findingCaseSelection?.source === sourceCaseSnapshot ? findingCaseSelection.id : null}
+																	findingCaseId={findingCaseEntry?.id}
+																	temporaryFindingCase={findingCaseEntry?.temporary}
 																	onDismissFindingCase={() => setFindingCaseSelection(null)}
+																	priorityCaseId={priorityCase?.id}
+																	focusPriorityCase={openingPriorityCase}
+																	onPriorityCaseOpened={finishPriorityCaseEntry}
+																	onDismissPriorityCase={dismissPriorityCase}
 																/>
 																<div className="workbench-support">
 																	{guidanceSummary("test_cases")}
@@ -5821,8 +7276,12 @@ export default function App() {
 												<Button onClick={goPrev} className="secondary">
 													Back
 												</Button>
-												<Button variant="secondary" onClick={goNext} disabled={testCases.length === 0}>
-													Next
+												<Button
+													variant="secondary"
+													onClick={reviewExportPath ? () => navigate(reviewExportPath) : goNext}
+													disabled={testCases.length === 0}
+												>
+													{reviewExportPath ? "Continue to export" : "Next"}
 												</Button>
 											</div>
 										</section>
@@ -5830,6 +7289,9 @@ export default function App() {
 
 									{activeTab === 4 && (
 										<AutomationPanel
+											projectId={navigationProjectId}
+											declaredSetup={declaredBrowserSetup}
+											navigate={navigate}
 											guidance={guidanceSummary("automation")}
 											sourceGuidance={guidanceSummary("test_cases")}
 											testCases={testCases}
@@ -5841,6 +7303,22 @@ export default function App() {
 											selectedExecutionCandidateIds={selectedExecutionCandidateIds}
 											setSelectedExecutionCandidateIds={setSelectedExecutionCandidateIds}
 											executionRunResult={executionRunResult}
+											savedRunReport={
+												PROJECT_WORKSPACES_V2
+													? {
+															currentProject,
+															accountId: currentUser?.sub || "",
+															currentSuiteSnapshotId: currentSuiteSnapshotId || "",
+															executionRunResult: exactSuiteRun,
+															caseReturnPath: buildProjectWorkspacePath(currentProjectId, "deliver"),
+															location,
+															request: apiRequest,
+														}
+													: null
+											}
+											previousSuiteRunPath={
+												previousSuiteRun ? buildSavedExecutionRunPath(currentProjectId, previousSuiteRun.run_record_id) : ""
+											}
 											executionRecovery={executionRecovery}
 											executionNeedsResolution={executionNeedsResolution}
 											checkExecutionRecovery={checkExecutionRecovery}
@@ -5859,6 +7337,7 @@ export default function App() {
 											authActionDisabled={authActionDisabled}
 											previewExecution={previewExecution}
 											runApprovedExecution={runApprovedExecution}
+											runAfterCandidates={PROJECT_WORKSPACES_V2}
 											goPrev={goPrev}
 											goNext={goNext}
 										/>
@@ -5868,12 +7347,21 @@ export default function App() {
 										<ExportPanel
 											testCases={testCases}
 											testCaseReview={testCaseReview}
-											executionRunResult={executionRunResult}
+											executionRunResult={PROJECT_WORKSPACES_V2 ? exactSuiteRun : executionRunResult}
+											currentSuiteSnapshotId={PROJECT_WORKSPACES_V2 ? currentSuiteSnapshotId || "" : undefined}
+											suiteQualitySummary={suiteQualitySummary}
+											declaredSetup={declaredBrowserSetup}
+											reviewedDesignAvailable={reviewedDesignAvailable}
 											currentProject={currentProject}
+											accountId={currentUser?.sub || ""}
+											savedFileReportLink={savedFileReportLink}
 											location={location}
 											navigate={navigate}
 											request={apiRequest}
 											exportReviewApproved={exportReviewApproved}
+											savedSuiteExportBlocker={savedSuiteExportBlocker}
+											savedSuiteSourcesStale={savedSuiteSourcesStale}
+											staleExportReviewPath={staleExportReviewPath}
 											exportRequiresOverride={exportRequiresOverride}
 											exportGateLocked={exportGateLocked}
 											draftExportOverrideRequested={draftExportOverrideRequested}
@@ -5883,9 +7371,10 @@ export default function App() {
 											isExporting={isExporting}
 											authActionDisabled={authActionDisabled}
 											exportToFormat={exportToFormat}
-											exportMessage={exportMessage}
+											exportResult={exportResult}
 											exportError={exportError}
 											goPrev={goPrev}
+											backToTestsPath={PROJECT_WORKSPACES_V2 ? testsPath : ""}
 										/>
 									)}
 								</div>

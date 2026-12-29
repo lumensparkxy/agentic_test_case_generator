@@ -4,8 +4,18 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
 from ..contracts.execution import ExecutionRequestReceipt
+from ..contracts.exports import SavedFileReport
 from ..contracts.projects import QaProjectExecutionRunDetail, QaProjectTestCaseEvidence, QaProjectTestCaseReviewInput, QaProjectUseCaseGenerationInput
-from ..services.use_case_generation_service import generate_project_use_cases
+from ..contracts.scenario_refresh import ScenarioRefreshRelease, ScenarioRefreshReleased, ScenarioRefreshStatus
+from ..contracts.scoped_impact import ScopedImpactRelease, ScopedImpactReleased, ScopedImpactStatus
+from ..contracts.selected_case_repair import (
+    SelectedCaseRepairInput,
+    SelectedCaseRepairRelease,
+    SelectedCaseRepairReleased,
+    SelectedCaseRepairResult,
+    SelectedCaseRepairStatus,
+)
+from ..services.use_case_generation_service import generate_project_use_cases, release_scenario_refresh, scenario_refresh_status
 from ..auth.jwt_auth import get_current_user
 from ..models import (
     AuthUser,
@@ -26,6 +36,9 @@ from ..services.impact_update_service import analyze_project_impact, apply_proje
 from ..services.execution_request_service import public_execution_request, read_execution_request
 from ..services.orchestrator_run_service import list_orchestrator_runs
 from ..services.orchestrator_service import get_project_orchestrator_status
+from ..services.saved_file_report import REPORT_ID_PATTERN, read_saved_file_report
+from ..services.scoped_impact import release_scoped_impact, scoped_impact_status
+from ..services.selected_case_repair import release_selected_case_repair, repair_selected_case, selected_case_repair_status
 from ..services.test_case_suite_review import review_saved_test_cases
 from ..services.use_case_review_service import review_use_case_snapshot, use_case_review_error_to_http
 from ..services.workflow_project_service import (
@@ -103,8 +116,11 @@ async def update_qa_project(
             name=payload.name,
             description=payload.description,
             status_value=payload.status,
+            testing_intent=payload.testing_intent,
             base_project_revision=payload.base_project_revision,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise project_error_to_http(exc) from exc
 
@@ -142,6 +158,18 @@ async def get_qa_project_test_case_evidence(
 ) -> QaProjectTestCaseEvidence:
     try:
         return await run_in_threadpool(get_project_test_case_evidence, project_id, snapshot_id, case_id, actor=current_user)
+    except Exception as exc:
+        raise project_error_to_http(exc) from exc
+
+
+@router.get("/projects/{project_id}/reports/{report_id}", response_model=SavedFileReport)
+async def get_qa_project_saved_file_report(
+    project_id: str,
+    report_id: str = Path(pattern=REPORT_ID_PATTERN),
+    current_user: AuthUser = Depends(get_current_user),
+) -> SavedFileReport:
+    try:
+        return await run_in_threadpool(read_saved_file_report, project_id, report_id, actor=current_user)
     except Exception as exc:
         raise project_error_to_http(exc) from exc
 
@@ -202,6 +230,31 @@ async def analyze_qa_project_impact(
         raise impact_error_to_http(exc) from exc
 
 
+@router.get("/projects/{project_id}/impact-update/status", response_model=ScopedImpactStatus)
+def get_scoped_impact_status(
+    project_id: str,
+    request_id: str | None = Query(default=None, min_length=1, max_length=160),
+    actor: AuthUser = Depends(get_current_user),
+):
+    try:
+        return scoped_impact_status(project_id, actor, request_id=request_id)
+    except Exception as exc:
+        raise impact_error_to_http(exc) from exc
+
+
+@router.post("/projects/{project_id}/impact-update/{operation_id}/release", response_model=ScopedImpactReleased)
+def release_project_scoped_impact(
+    project_id: str,
+    operation_id: str,
+    payload: ScopedImpactRelease,
+    actor: AuthUser = Depends(get_current_user),
+):
+    try:
+        return ScopedImpactReleased(released=release_scoped_impact(project_id, actor, operation_id, payload.fence))
+    except Exception as exc:
+        raise impact_error_to_http(exc) from exc
+
+
 @router.post("/projects/{project_id}/impact-update/apply", response_model=QaProjectDetail)
 async def apply_qa_project_impact_update(
     project_id: str,
@@ -218,9 +271,59 @@ async def apply_qa_project_impact_update(
             analysis_snapshot_id=payload.analysis_snapshot_id,
             accepted_recommendation_ids=payload.accepted_recommendation_ids,
             base_project_revision=payload.base_project_revision,
+            request_id_explicit=bool(request.headers.get("X-Request-ID")),
         )
     except Exception as exc:
         raise impact_error_to_http(exc) from exc
+
+
+@router.get("/projects/{project_id}/test-cases/repair", response_model=SelectedCaseRepairStatus)
+def get_selected_case_repair(
+    project_id: str,
+    snapshot_id: str | None = Query(default=None, min_length=1, max_length=160),
+    case_id: str | None = Query(default=None, min_length=1, max_length=160),
+    request_id: str | None = Query(default=None, min_length=1, max_length=160),
+    actor: AuthUser = Depends(get_current_user),
+):
+    try:
+        return selected_case_repair_status(project_id, actor, snapshot_id=snapshot_id, case_id=case_id, request_id=request_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise project_error_to_http(exc) from exc
+
+
+@router.post("/projects/{project_id}/test-cases/repair", response_model=SelectedCaseRepairResult)
+def repair_project_test_case(
+    project_id: str,
+    payload: SelectedCaseRepairInput,
+    request: Request,
+    actor: AuthUser = Depends(get_current_user),
+):
+    request_id = request.headers.get("X-Request-ID")
+    if not request_id or not request_id.strip() or len(request_id) > 160:
+        raise HTTPException(422, "A bounded X-Request-ID is required for selected-case repair.")
+    try:
+        return repair_selected_case(project_id, payload, actor, request_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise project_error_to_http(exc) from exc
+
+
+@router.post("/projects/{project_id}/test-cases/repair/{operation_id}/release", response_model=SelectedCaseRepairReleased)
+def release_project_test_case_repair(
+    project_id: str,
+    operation_id: str,
+    payload: SelectedCaseRepairRelease,
+    actor: AuthUser = Depends(get_current_user),
+):
+    try:
+        return SelectedCaseRepairReleased(released=release_selected_case_repair(project_id, actor, operation_id, payload.fence))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise project_error_to_http(exc) from exc
 
 
 @router.post("/projects/{project_id}/test-cases/review", response_model=QaProjectDetail)
@@ -310,6 +413,35 @@ async def review_qa_project_use_cases(
         raise use_case_review_error_to_http(exc) from exc
 
 
+@router.get("/projects/{project_id}/use-cases/refresh", response_model=ScenarioRefreshStatus)
+def get_scenario_refresh(
+    project_id: str,
+    request_id: str | None = Query(default=None, min_length=1, max_length=160),
+    actor: AuthUser = Depends(get_current_user),
+):
+    try:
+        return scenario_refresh_status(project_id, actor, request_id=request_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise project_error_to_http(exc) from exc
+
+
+@router.post("/projects/{project_id}/use-cases/refresh/{operation_id}/release", response_model=ScenarioRefreshReleased)
+def release_project_scenario_refresh(
+    project_id: str,
+    operation_id: str,
+    payload: ScenarioRefreshRelease,
+    actor: AuthUser = Depends(get_current_user),
+):
+    try:
+        return ScenarioRefreshReleased(released=release_scenario_refresh(project_id, actor, operation_id, payload.fence))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise project_error_to_http(exc) from exc
+
+
 @router.post("/projects/{project_id}/use-cases/generate", response_model=QaProjectDetail)
 async def generate_qa_project_use_cases(
     project_id: str,
@@ -325,6 +457,7 @@ async def generate_qa_project_use_cases(
             request_id=_get_request_id(request),
             base_project_revision=payload.base_project_revision,
             refresh_requirement_ids=payload.refresh_requirement_ids,
+            request_id_explicit=bool(request.headers.get("X-Request-ID")),
             memory_bypass=request.headers.get("X-Knowledge-Bypass", "").lower() == "true",
         )
     except HTTPException:

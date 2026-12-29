@@ -11,6 +11,9 @@ export interface ApiOperation<Request, Response, Method extends string, Path ext
 export interface ApiContractOperations {
 	projectChangeAccept: ApiOperation<ProjectChangeAcceptRequest, ProjectChangeAcceptResponse, "POST", "/projects/{project_id}/changes/accept">;
 	projectChangeResume: ApiOperation<ProjectChangeResumeRequest, ProjectChangeResumeResponse, "POST", "/projects/{project_id}/changes/resume">;
+	projectSyncRebindDrafts: ApiOperation<ProjectSyncRebindDraftsRequest, ProjectSyncRebindDraftsResponse, "POST", "/projects/{project_id}/changes/rebind-drafts">;
+	projectSyncAdmission: ApiOperation<ProjectSyncAdmissionRequest, ProjectSyncAdmissionResponse, "GET", "/projects/{project_id}/changes/admission">;
+	projectSyncAdmissionRelease: ApiOperation<ProjectSyncAdmissionReleaseRequest, ProjectSyncAdmissionReleaseResponse, "POST", "/projects/{project_id}/changes/admission/{operation_id}/release">;
 	workspaceSummary: ApiOperation<WorkspaceSummaryGetRequest, WorkspaceSummaryGetResponse, "GET", "/workspace/summary">;
 	projectsCreate: ApiOperation<ProjectsCreateRequest, ProjectsCreateResponse, "POST", "/projects">;
 	projectsList: ApiOperation<ProjectsListRequest, ProjectsListResponse, "GET", "/projects">;
@@ -19,22 +22,39 @@ export interface ApiContractOperations {
 	projectTimeline: ApiOperation<ProjectTimelineRequest, ProjectTimelineResponse, "GET", "/projects/{project_id}/timeline">;
 	projectTestCaseEvidence: ApiOperation<ProjectTestCaseEvidenceRequest, ProjectTestCaseEvidenceResponse, "GET", "/projects/{project_id}/test-case-evidence">;
 	projectExecutionRun: ApiOperation<ProjectExecutionRunRequest, ProjectExecutionRunResponse, "GET", "/projects/{project_id}/execution-runs/{run_record_id}">;
+	projectSavedFileReport: ApiOperation<ProjectSavedFileReportRequest, ProjectSavedFileReportResponse, "GET", "/projects/{project_id}/reports/{report_id}">;
 	projectExecutionRequest: ApiOperation<ProjectExecutionRequest, ProjectExecutionRequestResponse, "GET", "/projects/{project_id}/execution-requests/{request_id}">;
 	projectOrchestratorStatus: ApiOperation<ProjectOrchestratorStatusRequest, ProjectOrchestratorStatusResponse, "GET", "/projects/{project_id}/orchestrator/status">;
 	projectOrchestratorRuns: ApiOperation<ProjectOrchestratorRunsRequest, ProjectOrchestratorRunsResponse, "GET", "/projects/{project_id}/orchestrator/runs">;
 	projectImpactAnalysis: ApiOperation<ProjectImpactAnalysisRequest, ProjectImpactAnalysisResponse, "POST", "/projects/{project_id}/impact-analysis">;
 	projectImpactUpdateApply: ApiOperation<ProjectImpactUpdateApplyRequest, ProjectImpactUpdateApplyResponse, "POST", "/projects/{project_id}/impact-update/apply">;
+	projectImpactUpdateStatus: ApiOperation<ProjectImpactUpdateStatusRequest, ProjectImpactUpdateStatusResponse, "GET", "/projects/{project_id}/impact-update/status">;
+	projectImpactUpdateRelease: ApiOperation<ProjectImpactUpdateReleaseRequest, ProjectImpactUpdateReleaseResponse, "POST", "/projects/{project_id}/impact-update/{operation_id}/release">;
 	projectTestCasesReview: ApiOperation<ProjectTestCasesReviewRequest, ProjectTestCasesReviewResponse, "POST", "/projects/{project_id}/test-cases/review">;
+	selectedCaseRepairStatus: ApiOperation<SelectedCaseRepairStatusRequest, SelectedCaseRepairStatusResponse, "GET", "/projects/{project_id}/test-cases/repair">;
+	selectedCaseRepair: ApiOperation<SelectedCaseRepairRequest, SelectedCaseRepairResponse, "POST", "/projects/{project_id}/test-cases/repair">;
+	selectedCaseRepairRelease: ApiOperation<SelectedCaseRepairReleaseRequest, SelectedCaseRepairReleaseResponse, "POST", "/projects/{project_id}/test-cases/repair/{operation_id}/release">;
 	projectUseCasesGenerate: ApiOperation<ProjectUseCasesGenerateRequest, ProjectUseCasesGenerateResponse, "POST", "/projects/{project_id}/use-cases/generate">;
+	projectUseCasesRefreshStatus: ApiOperation<ProjectUseCasesRefreshStatusRequest, ProjectUseCasesRefreshStatusResponse, "GET", "/projects/{project_id}/use-cases/refresh">;
+	projectUseCasesRefreshRelease: ApiOperation<ProjectUseCasesRefreshReleaseRequest, ProjectUseCasesRefreshReleaseResponse, "POST", "/projects/{project_id}/use-cases/refresh/{operation_id}/release">;
 	projectUseCasesSave: ApiOperation<ProjectUseCasesSaveRequest, ProjectUseCasesSaveResponse, "POST", "/projects/{project_id}/use-cases">;
 	projectUseCasesReview: ApiOperation<ProjectUseCasesReviewRequest, ProjectUseCasesReviewResponse, "POST", "/projects/{project_id}/use-cases/reviews">;
 	requirementImportsList: ApiOperation<RequirementImportsListRequest, RequirementImportsListResponse, "GET", "/projects/{project_id}/requirement-imports">;
 	requirementImportGet: ApiOperation<RequirementImportGetRequest, RequirementImportGetResponse, "GET", "/projects/{project_id}/requirement-imports/{import_id}">;
 	requirementImportApply: ApiOperation<RequirementImportApplyRequest, RequirementImportApplyResponse, "POST", "/projects/{project_id}/requirement-imports/{import_id}/apply">;
 	requirementImportCompare: ApiOperation<RequirementImportCompareRequest, RequirementImportCompareResponse, "POST", "/projects/{project_id}/requirement-imports/{import_id}/compare">;
+	requirementExtractionStatus: ApiOperation<RequirementExtractionStatusRequest, RequirementExtractionStatusResponse, "GET", "/projects/{project_id}/requirement-imports/extraction-status">;
+	releaseRequirementExtraction: ApiOperation<ReleaseRequirementExtractionRequest, ReleaseRequirementExtractionResponse, "POST", "/projects/{project_id}/requirement-imports/extraction-attempts/{operation_id}/release">;
 	requirementImportRecovery: ApiOperation<RequirementImportRecoveryRequest, RequirementImportRecoveryResponse, "POST", "/projects/{project_id}/requirement-imports/recovery">;
 	requirementHistory: ApiOperation<RequirementHistoryRequest, RequirementHistoryResponse, "GET", "/projects/{project_id}/requirements/{requirement_uid}/history">;
 	requirementReviews: ApiOperation<RequirementReviewsRequest, RequirementReviewsResponse, "PATCH", "/projects/{project_id}/requirements/reviews">;
+	approvalContinuations: ApiOperation<ApprovalContinuationsRequest, ApprovalContinuationsResponse, "GET", "/projects/{project_id}/approval-continuations">;
+	approveAndPrepareScenarios: ApiOperation<ApproveAndPrepareScenariosRequest, ApproveAndPrepareScenariosResponse, "POST", "/projects/{project_id}/requirements/approve-and-prepare-scenarios">;
+	approveAndGenerateTests: ApiOperation<ApproveAndGenerateTestsRequest, ApproveAndGenerateTestsResponse, "POST", "/projects/{project_id}/use-cases/approve-and-generate-tests">;
+	generateTestsFromSavedApproval: ApiOperation<GenerateTestsFromSavedApprovalRequest, GenerateTestsFromSavedApprovalResponse, "POST", "/projects/{project_id}/approval-continuations/generate-tests-from-saved-approval">;
+	approvalContinuationCancel: ApiOperation<ApprovalContinuationCancelRequest, ApprovalContinuationCancelResponse, "POST", "/projects/{project_id}/approval-continuations/{run_id}/cancel">;
+	approvalContinuationRetry: ApiOperation<ApprovalContinuationRetryRequest, ApprovalContinuationRetryResponse, "POST", "/projects/{project_id}/approval-continuations/{run_id}/retry">;
+	savedReviewAdmissionRelease: ApiOperation<SavedReviewAdmissionReleaseRequest, SavedReviewAdmissionReleaseResponse, "POST", "/projects/{project_id}/approval-continuations/saved-review/{operation_id}/release">;
 	jiraImport: ApiOperation<JiraImportRequest, JiraImportResponse, "POST", "/integrations/jira/import">;
 	azureDevOpsImport: ApiOperation<AzureDevOpsImportRequest, AzureDevOpsImportResponse, "POST", "/integrations/azure-devops/import">;
 	requirementsParse: ApiOperation<RequirementsParseRequest, RequirementsParseResponse, "POST", "/requirements/parse">;
@@ -54,6 +74,14 @@ export type ProjectChangeAcceptRequest = AcceptProjectFinding;
 export type ProjectChangeAcceptResponse = QaProjectDetail;
 export type ProjectChangeResumeRequest = ResumeProjectSync;
 export type ProjectChangeResumeResponse = QaProjectDetail;
+export type ProjectSyncRebindDraftsRequest = ProjectSyncRebindInput;
+export type ProjectSyncRebindDraftsResponse = ProjectSyncRebindReceipt;
+export type ProjectSyncAdmissionRequest = {
+	request_id?: string | null;
+};
+export type ProjectSyncAdmissionResponse = ProjectSyncAdmissionStatus;
+export type ProjectSyncAdmissionReleaseRequest = ProjectSyncAdmissionReleaseInput;
+export type ProjectSyncAdmissionReleaseResponse = ProjectSyncAdmissionReleaseResult;
 export type WorkspaceSummaryGetRequest = {
 	include_archived?: boolean;
 	projects_limit?: number;
@@ -81,6 +109,8 @@ export type ProjectTestCaseEvidenceRequest = {
 export type ProjectTestCaseEvidenceResponse = QaProjectTestCaseEvidence;
 export type ProjectExecutionRunRequest = undefined;
 export type ProjectExecutionRunResponse = QaProjectExecutionRunDetail;
+export type ProjectSavedFileReportRequest = undefined;
+export type ProjectSavedFileReportResponse = SavedFileReport;
 export type ProjectExecutionRequest = undefined;
 export type ProjectExecutionRequestResponse = ExecutionRequestReceipt;
 export type ProjectOrchestratorStatusRequest = undefined;
@@ -91,10 +121,32 @@ export type ProjectImpactAnalysisRequest = ImpactAnalysisInput;
 export type ProjectImpactAnalysisResponse = QaProjectDetail;
 export type ProjectImpactUpdateApplyRequest = ImpactUpdateApplyInput;
 export type ProjectImpactUpdateApplyResponse = QaProjectDetail;
+export type ProjectImpactUpdateStatusRequest = {
+	request_id?: string | null;
+};
+export type ProjectImpactUpdateStatusResponse = ScopedImpactStatus;
+export type ProjectImpactUpdateReleaseRequest = ScopedImpactRelease;
+export type ProjectImpactUpdateReleaseResponse = ScopedImpactReleased;
 export type ProjectTestCasesReviewRequest = QaProjectTestCaseReviewInput;
 export type ProjectTestCasesReviewResponse = QaProjectDetail;
+export type SelectedCaseRepairStatusRequest = {
+	case_id?: string | null;
+	request_id?: string | null;
+	snapshot_id?: string | null;
+};
+export type SelectedCaseRepairStatusResponse = SelectedCaseRepairStatus;
+export type SelectedCaseRepairRequest = SelectedCaseRepairInput;
+export type SelectedCaseRepairResponse = SelectedCaseRepairResult;
+export type SelectedCaseRepairReleaseRequest = SelectedCaseRepairRelease;
+export type SelectedCaseRepairReleaseResponse = SelectedCaseRepairReleased;
 export type ProjectUseCasesGenerateRequest = QaProjectUseCaseGenerationInput;
 export type ProjectUseCasesGenerateResponse = QaProjectDetail;
+export type ProjectUseCasesRefreshStatusRequest = {
+	request_id?: string | null;
+};
+export type ProjectUseCasesRefreshStatusResponse = ScenarioRefreshStatus;
+export type ProjectUseCasesRefreshReleaseRequest = ScenarioRefreshRelease;
+export type ProjectUseCasesRefreshReleaseResponse = ScenarioRefreshReleased;
 export type ProjectUseCasesSaveRequest = QaProjectUseCaseSnapshotInput;
 export type ProjectUseCasesSaveResponse = QaProjectDetail;
 export type ProjectUseCasesReviewRequest = UseCaseReviewRequest;
@@ -107,12 +159,33 @@ export type RequirementImportApplyRequest = ImportApplyInput;
 export type RequirementImportApplyResponse = QaProjectDetail;
 export type RequirementImportCompareRequest = undefined;
 export type RequirementImportCompareResponse = RequirementImportPreview;
+export type RequirementExtractionStatusRequest = undefined;
+export type RequirementExtractionStatusResponse = RequirementExtractionStatus;
+export type ReleaseRequirementExtractionRequest = RequirementExtractionRelease;
+export type ReleaseRequirementExtractionResponse = RequirementExtractionReleaseResult;
 export type RequirementImportRecoveryRequest = ImportRecoveryInput;
 export type RequirementImportRecoveryResponse = RequirementImportPreview;
 export type RequirementHistoryRequest = undefined;
 export type RequirementHistoryResponse = Array<ImportHistoryEntry>;
 export type RequirementReviewsRequest = RequirementReviewsInput;
 export type RequirementReviewsResponse = QaProjectDetail;
+export type ApprovalContinuationsRequest = {
+	request_id?: string | null;
+	stage?: "prepare_scenarios" | "generate_tests";
+};
+export type ApprovalContinuationsResponse = ApprovalContinuationStatus;
+export type ApproveAndPrepareScenariosRequest = ApproveAndPrepareScenariosInput;
+export type ApproveAndPrepareScenariosResponse = ApproveAndPrepareScenariosResult;
+export type ApproveAndGenerateTestsRequest = ApproveAndGenerateTestsInput;
+export type ApproveAndGenerateTestsResponse = ApproveAndGenerateTestsResult;
+export type GenerateTestsFromSavedApprovalRequest = GenerateTestsFromSavedApprovalInput;
+export type GenerateTestsFromSavedApprovalResponse = GenerateTestsFromSavedApprovalResult;
+export type ApprovalContinuationCancelRequest = undefined;
+export type ApprovalContinuationCancelResponse = ApprovalContinuationView;
+export type ApprovalContinuationRetryRequest = undefined;
+export type ApprovalContinuationRetryResponse = ApprovalContinuationView;
+export type SavedReviewAdmissionReleaseRequest = SavedReviewReleaseInput;
+export type SavedReviewAdmissionReleaseResponse = SavedReviewReleaseResult;
 export type JiraImportRequest = JiraImportInput;
 export type JiraImportResponse = RequirementsWorkflowResponse | RequirementImportPreview;
 export type AzureDevOpsImportRequest = AzureDevOpsImportInput;
@@ -147,6 +220,73 @@ export interface AcceptProjectFinding {
 	finding_id: string;
 	resolution?: string;
 	supersedes?: Array<string>;
+}
+
+export interface ApprovalContinuationReceipt {
+	blocked_reason: string | null;
+	request_id: string;
+	run_id: string | null;
+}
+
+export interface ApprovalContinuationStatus {
+	current_budget_blocker?: CurrentJourneyBudgetBlocker | null;
+	enabled: boolean;
+	receipt?: ApprovalContinuationReceipt | null;
+	runs: Array<ApprovalContinuationView>;
+	saved_plan_generation?: SavedPlanGenerationTarget | null;
+	saved_review_attempt?: SavedReviewAdmissionView | null;
+	saved_review_enabled?: boolean;
+	tests_enabled: boolean;
+}
+
+export interface ApprovalContinuationView {
+	project_revision: number;
+	provider_usage_unconfirmed?: boolean;
+	reason: string | null;
+	request_id: string;
+	result_snapshot_id: string | null;
+	retry_available?: boolean;
+	run_id: string;
+	source_snapshot_id: string;
+	stage: "prepare_scenarios" | "generate_tests";
+	state: "queued" | "running" | "awaiting_user" | "completed" | "failed" | "interrupted" | "cancelled" | "superseded";
+}
+
+export interface ApproveAndGenerateTestsInput {
+	base_project_revision: number;
+	comment?: string | null;
+	decision: "approve";
+	scenario_reviews?: Array<ScenarioReviewUpdate>;
+	snapshot_id: string;
+	template?: TestCaseTemplate | null;
+}
+
+export interface ApproveAndGenerateTestsResult {
+	blocked_reason: string | null;
+	continuation: ApprovalContinuationView | null;
+	knowledge_suggestion?: Record<string, unknown> | null;
+	orchestrator_status: OrchestratorStatusResponse;
+	project_revision: number;
+	review: UseCaseReviewRecord;
+	use_cases_state: QaProjectStageState;
+}
+
+export interface ApproveAndPrepareScenariosInput {
+	base_project_revision: number;
+	idempotency_key: string;
+	reviews: Array<ApprovedRequirementReviewChange>;
+}
+
+export interface ApproveAndPrepareScenariosResult {
+	blocked_reason: string | null;
+	continuation: ApprovalContinuationView | null;
+	project: QaProjectDetail;
+}
+
+export interface ApprovedRequirementReviewChange {
+	quality_flags?: Array<string>;
+	requirement_uid: string;
+	review_status: "Approved";
 }
 
 export interface ArtifactSource {
@@ -256,6 +396,33 @@ export interface BusinessRule {
 	title: string;
 }
 
+export interface CurrentJourneyBudgetBlocker {
+	project_revision: number;
+	reason: "journey_run_budget_exhausted" | "journey_run_budget_unavailable";
+	source_snapshot_id: string;
+	stage: "prepare_scenarios" | "generate_tests";
+}
+
+export interface DesignDeliveryEvidence {
+	active_case_count: number;
+	declared_setup: "blocked" | "not_assessed" | "unknown";
+	deferred_requirement_ids: Array<string>;
+	delivery_kind?: "reviewed_design";
+	deprecated_case_count: number;
+	design_status?: "complete";
+	excluded_requirement_ids: Array<string>;
+	human_acceptance: "approved" | "unavailable";
+	legacy_approved: boolean;
+	required_requirement_ids: Array<string>;
+	scenario_decision?: "approved";
+	scenario_review_id: string;
+	scenario_snapshot_id: string;
+	schema_version?: 1;
+	source_freshness?: "current";
+	suite_snapshot_id: string;
+	target_readiness?: "unknown";
+}
+
 export interface EnrichInput {
 	app_link?: string | null;
 	base_project_revision?: number | null;
@@ -363,6 +530,7 @@ export interface ExecutionRequestReceipt {
 
 export interface ExecutionRunInput {
 	base_project_revision?: number | null;
+	preview_request_id?: string | null;
 	project_id?: string | null;
 	selected_test_case_ids?: Array<string>;
 	target_base_url?: string | null;
@@ -423,6 +591,7 @@ export interface ExecutionUnsupportedStep {
 export interface ExportTestCasesInput {
 	approved?: boolean;
 	base_project_revision?: number | null;
+	delivery_intent?: "reviewed_design" | null;
 	draft_override_reason?: string | null;
 	draft_override_requested?: boolean;
 	project_id?: string | null;
@@ -470,6 +639,17 @@ export interface GenerateTestCasesResponse {
 	test_cases: Array<TestCase>;
 	workflow_diagnostics?: WorkflowDiagnostics;
 	workflow_settings?: WorkflowSettings;
+}
+
+export interface GenerateTestsFromSavedApprovalInput {
+	base_project_revision: number;
+	review_id: string;
+	snapshot_id: string;
+	template?: TestCaseTemplate | null;
+}
+
+export interface GenerateTestsFromSavedApprovalResult {
+	continuation: ApprovalContinuationView;
 }
 
 export interface GroundedApiSurface {
@@ -711,8 +891,57 @@ export interface OrchestratorStatusResponse {
 	next_actions?: Array<OrchestratorActionRecommendation>;
 	project_id?: string | null;
 	project_revision?: number;
+	reviewed_design_available?: boolean;
 	stages?: Record<string, OrchestratorStageState>;
 	upstream_changed?: boolean;
+}
+
+export interface ProjectSyncAdmissionAttempt {
+	change_id: string;
+	fence: number;
+	operation_id: string;
+	request_id: string;
+	stage: "use_cases" | "test_cases";
+	state: "running" | "interrupted";
+}
+
+export interface ProjectSyncAdmissionReleaseInput {
+	fence: number;
+}
+
+export interface ProjectSyncAdmissionReleaseResult {
+	released?: true;
+}
+
+export interface ProjectSyncAdmissionStatus {
+	attempt?: ProjectSyncAdmissionAttempt | null;
+	blocked?: boolean;
+	enabled: boolean;
+	rebind?: ProjectSyncRebindStatus | null;
+	rebind_receipt?: ProjectSyncRebindReceipt | null;
+}
+
+export interface ProjectSyncRebindInput {
+	base_project_revision: number;
+	change_id: string;
+}
+
+export interface ProjectSyncRebindReceipt {
+	base_project_revision: number;
+	change_id: string;
+	context_snapshot_id: string;
+	previous_test_cases_snapshot_id: string;
+	previous_use_cases_snapshot_id: string;
+	project_revision: number;
+	request_id: string;
+	requirements_snapshot_id: string;
+	test_cases_snapshot_id: string;
+	use_cases_snapshot_id: string;
+}
+
+export interface ProjectSyncRebindStatus {
+	change_id: string;
+	state: "needs_requirement_approval" | "available" | "unavailable" | "bound";
 }
 
 export interface QaProjectCaseSourceRequirement {
@@ -730,16 +959,22 @@ export interface QaProjectDetail {
 	current_revision?: number;
 	current_snapshots?: Record<string, QaProjectStageSnapshot>;
 	description?: string | null;
+	design_delivery_enabled?: boolean;
 	execution_runs?: Array<QaProjectExecutionRun>;
 	impact_application?: ImpactApplication | null;
 	input_revision?: number;
+	material_requirements_review_required?: boolean;
+	material_scope_pending_rebind?: boolean;
 	name: string;
 	owner_user_id: string;
 	project_decisions?: Array<Record<string, unknown>>;
 	project_id: string;
 	project_sync?: Record<string, unknown> | null;
+	reviewed_design_available?: boolean;
 	stage_state?: Record<string, QaProjectStageState>;
 	status?: "active" | "archived";
+	suite_quality?: SuiteQualityProjection | null;
+	testing_intent?: QaProjectTestingIntent | null;
 	timeline?: Array<QaProjectTimelineEvent>;
 	updated_at: string;
 }
@@ -864,6 +1099,11 @@ export interface QaProjectTestCaseReviewInput {
 	snapshot_id: string;
 }
 
+export interface QaProjectTestingIntent {
+	objective?: string;
+	risk_emphasis?: "balanced" | "business_critical" | "edge_cases" | "regression";
+}
+
 export interface QaProjectTimelineEvent {
 	actor_user_id?: string | null;
 	event_id: string;
@@ -883,6 +1123,7 @@ export interface QaProjectUpdateInput {
 	description?: string | null;
 	name?: string | null;
 	status?: "active" | "archived" | null;
+	testing_intent?: QaProjectTestingIntent | null;
 }
 
 export interface QaProjectUseCaseGenerationInput {
@@ -974,6 +1215,30 @@ export interface RequirementCoveragePlan {
 	requirement_id: string;
 	requirement_text: string;
 	scenarios?: Array<ScenarioIntent>;
+}
+
+export interface RequirementExtractionAttempt {
+	fence: number;
+	operation: "requirements.parse" | "requirements.refine" | "requirements.import.jira" | "requirements.import.azure_devops";
+	operation_id: string;
+	reason: string | null;
+	request_id: string;
+	source_snapshot_id: string | null;
+	state: "running" | "interrupted";
+}
+
+export interface RequirementExtractionRelease {
+	fence: number;
+}
+
+export interface RequirementExtractionReleaseResult {
+	released?: true;
+}
+
+export interface RequirementExtractionStatus {
+	attempt?: RequirementExtractionAttempt | null;
+	blocked?: boolean;
+	enabled: boolean;
 }
 
 export interface RequirementImportPreview {
@@ -1079,6 +1344,61 @@ export interface RolePermission {
 	role: string;
 }
 
+export interface SavedFileReport {
+	created_at: string;
+	delivery_kind: "reviewed_design" | "approved" | "draft" | "unknown";
+	evidence: SavedFileReportEvidence | null;
+	format: "json" | "csv" | "excel";
+	historical: boolean;
+	legacy_approved: boolean | null;
+	project_id: string;
+	project_revision: number;
+	report_id: string;
+	stale: boolean;
+}
+
+export interface SavedFileReportCaseVersion {
+	case_id: string;
+	case_version_id: string;
+	case_version_number: number;
+}
+
+export interface SavedFileReportEvidence {
+	case_versions: Array<SavedFileReportCaseVersion>;
+	design_delivery: DesignDeliveryEvidence | null;
+	draft_override_reason: string | null;
+	execution_run_ids: Array<string>;
+	execution_status: string;
+	exported_at: string;
+	human_review_status: "approved" | "changes_requested" | "unavailable";
+	machine_review_status: "approved" | "failed" | "unavailable";
+	requirement_ids: Array<string>;
+	source_snapshot_ids: Record<string, string>;
+	suite_snapshot_id: string | null;
+}
+
+export interface SavedPlanGenerationTarget {
+	base_project_revision: number;
+	review_id: string;
+	snapshot_id: string;
+}
+
+export interface SavedReviewAdmissionView {
+	fence: number;
+	operation_id: string;
+	request_id: string;
+	source_snapshot_id: string;
+	state: "running" | "interrupted";
+}
+
+export interface SavedReviewReleaseInput {
+	fence: number;
+}
+
+export interface SavedReviewReleaseResult {
+	released?: true;
+}
+
 export interface ScenarioAssessment {
 	boundary_evidence?: Array<ScenarioBoundaryEvidence>;
 	checks?: Record<string, ScenarioCriterion>;
@@ -1112,11 +1432,144 @@ export interface ScenarioIntent {
 	title: string;
 }
 
+export interface ScenarioRefreshAttempt {
+	fence: number;
+	operation_id: string;
+	reason?: string | null;
+	request_id: string;
+	source_snapshot_id: string;
+	state: "running" | "interrupted";
+}
+
+export interface ScenarioRefreshRelease {
+	fence: number;
+}
+
+export interface ScenarioRefreshReleased {
+	released?: true;
+}
+
+export interface ScenarioRefreshResult {
+	previous_snapshot_id: string;
+	project_revision: number;
+	refreshed_requirement_ids: Array<string>;
+	removed_requirement_ids: Array<string>;
+	request_id: string;
+	retained_requirement_ids: Array<string>;
+	snapshot_id: string;
+}
+
+export interface ScenarioRefreshStatus {
+	attempt?: ScenarioRefreshAttempt | null;
+	blocked?: boolean;
+	eligible?: boolean;
+	enabled?: boolean;
+	required_requirement_ids?: Array<string>;
+	result?: ScenarioRefreshResult | null;
+}
+
 export interface ScenarioReviewUpdate {
 	quality_flags?: Array<"Ambiguous" | "Duplicate" | "Missing coverage" | "Not testable" | "Incorrect requirement mapping">;
 	requirement_id: string;
 	scenario_id: string;
 	status: "needs_review" | "approved" | "request_changes";
+}
+
+export interface ScopedImpactAttempt {
+	accepted_recommendation_ids: Array<string>;
+	analysis_snapshot_id: string;
+	fence: number;
+	operation_id: string;
+	reason?: string | null;
+	request_id: string;
+	source_snapshot_id: string;
+	state: "running" | "interrupted";
+}
+
+export interface ScopedImpactRelease {
+	fence: number;
+}
+
+export interface ScopedImpactReleased {
+	released?: true;
+}
+
+export interface ScopedImpactResult {
+	accepted_recommendation_ids: Array<string>;
+	analysis_snapshot_id: string;
+	changed_test_case_ids: Array<string>;
+	preserved_count: number;
+	project_revision: number;
+	request_id: string;
+	result_snapshot_id: string;
+	source_snapshot_id: string;
+	updated_count: number;
+}
+
+export interface ScopedImpactStatus {
+	attempt?: ScopedImpactAttempt | null;
+	blocked?: boolean;
+	eligible?: boolean;
+	enabled?: boolean;
+	result?: ScopedImpactResult | null;
+	selectable_recommendation_ids?: Array<string>;
+}
+
+export interface SelectedCaseRepairAttempt {
+	case_id: string;
+	fence: number;
+	operation_id: string;
+	reason?: string | null;
+	request_id: string;
+	source_snapshot_id: string;
+	state: "running" | "interrupted";
+}
+
+export interface SelectedCaseRepairInput {
+	base_project_revision: number;
+	case_id: string;
+	case_version_id: string;
+	snapshot_id: string;
+	target_id: string;
+}
+
+export interface SelectedCaseRepairRelease {
+	fence: number;
+}
+
+export interface SelectedCaseRepairReleased {
+	released?: true;
+}
+
+export interface SelectedCaseRepairResult {
+	after_case_version_id: string;
+	before_case_version_id: string;
+	case_id: string;
+	preserved_case_count: number;
+	project_revision: number;
+	request_id: string;
+	result_snapshot_id: string;
+	source_snapshot_id: string;
+}
+
+export interface SelectedCaseRepairStatus {
+	attempt?: SelectedCaseRepairAttempt | null;
+	blocked?: boolean;
+	enabled?: boolean;
+	result?: SelectedCaseRepairResult | null;
+	targets?: Array<SelectedCaseRepairTarget>;
+}
+
+export interface SelectedCaseRepairTarget {
+	case_id: string;
+	case_version_id: string;
+	obligation: string;
+	reason: string;
+	requirement_id: string;
+	scenario_id: string;
+	source_quote: string;
+	step_numbers: Array<number>;
+	target_id: string;
 }
 
 export interface SemanticAssessment {
@@ -1150,6 +1603,23 @@ export interface StructuralChecks {
 	unmet_criteria?: Array<string>;
 }
 
+export interface SuiteQualityProjection {
+	active_case_count?: number;
+	declared_setup?: "blocked" | "not_assessed" | "unknown";
+	deferred_requirement_ids?: Array<string>;
+	deprecated_case_count?: number;
+	design_status?: "complete" | "incomplete" | "unknown";
+	excluded_requirement_ids?: Array<string>;
+	human_acceptance?: "approved" | "changes_requested" | "unavailable";
+	reason_codes?: Array<string>;
+	required_requirement_ids?: Array<string>;
+	scenario_decision?: "approved" | "changes_requested" | "unavailable";
+	scenario_review_id?: string | null;
+	scenario_snapshot_id?: string | null;
+	source_freshness?: "current" | "stale" | "unknown";
+	suite_snapshot_id: string;
+}
+
 export interface TestCase {
 	artifact_item_id?: string | null;
 	artifact_set_id?: string | null;
@@ -1180,10 +1650,17 @@ export interface TestCase {
 	type?: "Functional" | "Integration" | "E2E" | "Regression" | "Smoke" | "Security" | "Performance" | "Usability" | "UAT";
 }
 
+export interface TestCaseDesignPrecheck {
+	assessment_input_hash: string;
+	case_content_hash: string;
+	passed: boolean;
+}
+
 export interface TestCaseGenerationEvidence {
 	completion_source?: "coverage_completion" | "full_fallback" | null;
 	coverage_plan_count?: number;
 	created_at?: string;
+	design_precheck?: TestCaseDesignPrecheck | null;
 	deterministic_additions_total?: number;
 	deterministic_must_have_additions?: number;
 	deterministic_optional_additions?: number;
@@ -1377,6 +1854,7 @@ export interface WorkspaceProjectSummary {
 export interface WorkspaceReportSummary {
 	approved?: boolean;
 	count?: number | null;
+	delivery_kind?: "reviewed_design" | null;
 	execution_run_ids?: Array<string>;
 	format?: string | null;
 	operation: string;

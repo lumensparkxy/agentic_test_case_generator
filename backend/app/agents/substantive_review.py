@@ -13,15 +13,19 @@ from typing import Literal
 from google import genai
 from google.genai import errors as genai_errors
 import httpx
+from plain_english_test_framework.semantic_assertions import QUOTED_BROWSER_LOCATOR
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .adk_runtime import json_generation_config
+from .adk_runtime import generate_direct_content, json_generation_config
 from .evaluation_limits import current_evaluation_limits
 from .quality_goal import QUALITY_GOAL
 from .prompting import TEST_CASE_BEHAVIOR_POLICY
-from ..contracts.test_cases import TestCase
+from ..contracts.grounding import EnrichInput
+from ..contracts.requirements import Requirement
+from ..contracts.test_cases import TestCase, TestCaseDesignPrecheck
 from ..services.browser_handoff import declared_rejection_readbacks, missing_rejection_readbacks
-from ..services.test_case_quality import project_test_case_view
+from ..services.execution_service import LOCATOR_COUNT_PATTERN, _assertion_statement
+from ..services.test_case_quality import case_source_hash, placeholder_reason, project_test_case_view
 from ..services.guidance_service import current_guidance, public_manifest, submit_with_guidance
 
 RUBRIC = "delivered_business_coverage_v6"
@@ -49,6 +53,38 @@ _NO_NEW_RECORD = re.compile(
     rf"|\b(?:not (?:create|save)|without (?:creating|saving)) (?:a|an|any) (?:(?:new|additional) )?{_RECORD_CREATION}\b",
     re.IGNORECASE,
 )
+_CONTROL_ACTION = r'(?:then\s+)?(?:(?:click|press)\s+(?:the\s+)?(?:exact\s+)?(?:button\s+)?["\']?)?'
+_RETRY_TRIGGER_ACTION = re.compile(rf"^{_CONTROL_ACTION}(?P<trigger>double[ -]?click|retry)\b", re.I)
+_RETRY_REFRESH_ACTION = re.compile(rf"^{_CONTROL_ACTION}(?:browser\s+)?(?:refresh|reload)\b", re.I)
+_RETRY_OBSERVATION_ACTION = re.compile(r"^(?:then\s+)?(?:inspect|observe|read|verify|compare|confirm|check|count|record|note|wait for|look at)\b", re.I)
+_RETRY_ACTION_SEQUENCE = re.compile(
+    rf"(?<!\w){QUOTED_BROWSER_LOCATOR}|(?P<separator>\s*;\s*|(?<=[.!?])\s+|,?\s+(?:and\s+)?then\s+"
+    r"|(?:,\s*|\s+and\s+)(?=(?:click|press|submit|retry|double[ -]?click|refresh|reload|create|save|cancel|delete|open|navigate)\b))",
+    re.I,
+)
+_EXPECTATION_CLAUSES = re.compile(r"\s+and\s+|\s*;\s*|(?<=[.!?])\s+", re.I)
+_DURABLE_RECORD = rf"\b(?:{_RECORD_CREATION}s?|entries|rows?|items?)\b(?![-_\s]+(?:confirmation|message|notification|toast|heading)\b)"
+_ONE_DURABLE_RECORD = re.compile(
+    rf"\b(?:(?:exactly|only) (?:one|1)|single) (?:(?:saved|new|durable|confirmed|matching|additional|existing) )*{_DURABLE_RECORD}"
+    rf"|{_DURABLE_RECORD}(?: (?:id|identifier))? (?:is |are )?(?:listed|appears?|remains?) (?:exactly )?once\b(?!\s+or\b)"
+    rf"|{_DURABLE_RECORD} count (?:is|should be|equals?|should equal|increases? by|increased by) 1\b(?![.,]\d|\s+or\b)",
+    re.I,
+)
+_ASSERTION_NEGATION = r"(?:not|never|cannot|[a-z]+n['’]t)"
+_NEGATED_COUNT_PREFIX = re.compile(rf"\b(?:{_ASSERTION_NEGATION}|no|without)(?: (?:have|see|show|find|observe))?(?: (?:a|an|the))?\s*$", re.I)
+_NEGATED_COUNT_OUTCOME = re.compile(rf"^\s+(?:(?:row|entry|record) )?(?:(?:is|are|was|were|will|shall|should|must|does|do) )?{_ASSERTION_NEGATION}\b", re.I)
+_RECORD_ID = r"(?:id|identifier|identity)"
+_ORIGINAL_ID = re.compile(r"\b(?:original|recorded|existing|captured|prior|previous|pre-refresh)\b", re.I)
+_ID_SUBJECT = rf"\b{_RECORD_ID} (?:(?:must|should|will) )?"
+_ID_DESCRIPTION = rf"(?: (?:original|recorded|{_RECORD_CREATION}))* {_RECORD_ID}"
+_IDENTITY_COMPARISON = re.compile(rf"{_ID_SUBJECT}(?:equals?|match(?:es)?|(?:is|be) (?:equal to|identical to|the same as))\b", re.I)
+_IDENTITY_PRESERVATION = re.compile(
+    rf"{_ID_SUBJECT}(?:is|be|remains?|stays?) (?:unchanged\b|the same\s*[.!?]?$)"
+    rf"|\b(?:has|have|with|retains?|keeps?) (?:the )?(?:same|original){_ID_DESCRIPTION}\b"
+    rf"|\bsame{_ID_DESCRIPTION} (?:is )?listed exactly once\b",
+    re.I,
+)
+_NON_AFFIRMATIVE_IDENTITY = re.compile(rf"\b(?:{_ASSERTION_NEGATION}|no|without|or|may|might|could)\b", re.I)
 
 
 class StrictRow(BaseModel):
@@ -124,7 +160,7 @@ def _dump(value):
     return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
 
 
-def review_input(cases, requirements, context, *, scope_plan=None):
+def review_input(cases, requirements, context, *, scope_plan=None, selected_obligation=None):
     manifest = current_guidance()
     rows = []
     for case in cases:
@@ -141,6 +177,8 @@ def review_input(cases, requirements, context, *, scope_plan=None):
         "guidance_manifest": public_manifest(),
         "applied_guidance": _dump(manifest) if manifest else None,
     }
+    if selected_obligation is not None:
+        data["selected_obligation"] = selected_obligation
     encoded = _canonical_json(data)
     return data, sha256(encoded.encode()).hexdigest(), encoded
 
@@ -251,6 +289,12 @@ When scope=selected_scenarios assess only the behaviors of selected scenarios, a
         if case_batch
         else " Split distinct triggers, numeric boundaries or outcomes into separate obligations instead of combining evidence from different cases."
     )
+    if data.get("selected_obligation"):
+        scope_instruction += (
+            "\nAssess the exact requirement_id and obligation name in selected_obligation once, without renaming it. "
+            "Decide independently whether the appended observation and existing steps prove the stated source rule. "
+            "Mark it unmet or unknown when its observable result, source or supporting actions are insufficient."
+        )
     return (
         QUALITY_GOAL
         + TEST_CASE_BEHAVIOR_POLICY
@@ -420,6 +464,54 @@ def _plan_case_batches(data, suite_hash, budget, components, inventory):
     return [*groups, current] if current else []
 
 
+def _retry_actions(text):
+    start = 0
+    for token in _RETRY_ACTION_SEQUENCE.finditer(text):
+        if token.lastgroup == "separator":
+            yield text[start : token.start()].strip()
+            start = token.end()
+    yield text[start:].strip()
+
+
+def _checks_one_durable_record(clause):
+    statement = _assertion_statement(clause)
+    if count := LOCATOR_COUNT_PATTERN.match(statement):
+        return bool(count.end() == len(statement) and count["count"] == "1" and re.search(_DURABLE_RECORD, count["value"], re.I))
+    count = _ONE_DURABLE_RECORD.search(statement)
+    return bool(count and not _NEGATED_COUNT_PREFIX.search(statement[: count.start()]) and not _NEGATED_COUNT_OUTCOME.match(statement[count.end() :]))
+
+
+def _checks_original_identity(clause):
+    statement = _assertion_statement(clause)
+    return bool(
+        not _NON_AFFIRMATIVE_IDENTITY.search(statement)
+        and (_IDENTITY_PRESERVATION.search(statement) or (_IDENTITY_COMPARISON.search(statement) and _ORIGINAL_ID.search(statement)))
+    )
+
+
+def _has_durable_retry_readback(steps, trigger_pattern):
+    """Recognize a trigger, explicit refresh, and observations of that readback."""
+    triggered = refreshed = count_checked = identity_checked = False
+    for step in steps:
+        for action in _retry_actions(step["action"]):
+            if trigger := _RETRY_TRIGGER_ACTION.match(action):
+                triggered = bool(re.search(trigger_pattern, trigger["trigger"], re.I))
+                refreshed = count_checked = identity_checked = False
+            elif _RETRY_REFRESH_ACTION.match(action):
+                refreshed = triggered
+                count_checked = identity_checked = False
+            elif not _RETRY_OBSERVATION_ACTION.match(action):
+                triggered = refreshed = count_checked = identity_checked = False
+        if not refreshed:
+            continue
+        for clause in _EXPECTATION_CLAUSES.split(step["expected"]):
+            count_checked = count_checked or _checks_one_durable_record(clause)
+            identity_checked = identity_checked or _checks_original_identity(clause)
+        if count_checked and identity_checked:
+            return True
+    return False
+
+
 def known_regression_findings(data):
     """Conservative guards for measured false positives; not a general semantic oracle."""
     obligations, prerequisites = rejected_write_findings(data), []
@@ -446,22 +538,7 @@ def known_regression_findings(data):
                 if requirement["id"] in case.get("linked_requirement_ids", [])
                 and re.search(pattern, " ".join(step["action"] for step in case.get("steps", [])), re.I)
             ]
-            adequate = False
-            for case in candidates:
-                triggered = refreshed = False
-                for step in case.get("steps", []):
-                    triggered = triggered or bool(re.search(pattern, step["action"], re.I))
-                    refreshed = refreshed or (triggered and bool(re.search(r"refresh|reload", step["action"], re.I)))
-                    expected = step["expected"]
-                    identity = re.search(r"\b(?:id|identifier|identity)\b", expected, re.I) and re.search(
-                        r"same|original|unchanged|recorded|identical|existing", expected, re.I
-                    )
-                    count = re.search(r"exactly (?:one|1)|\bonce\b|\bsingle\b|no duplicates?|count.*\b1\b", expected, re.I)
-                    if refreshed and identity and count:
-                        adequate = True
-                if adequate:
-                    break
-            if not adequate:
+            if not any(_has_durable_retry_readback(case.get("steps", []), pattern) for case in candidates):
                 case = candidates[0] if candidates else None
                 obligations.append(
                     {
@@ -603,6 +680,15 @@ def validate_assessment(raw, data, input_hash):
             quote = source.get(field)
             if not isinstance(quote, str) or not quote.strip():
                 raise ValueError("Source reference points to unknown or empty source")
+            selected = data.get("selected_obligation") or {}
+            target_quote = selected.get("source_quote")
+            if (
+                obligation.get("requirement_id") == selected.get("requirement_id")
+                and obligation.get("obligation") == selected.get("obligation")
+                and target_quote
+                and target_quote in quote
+            ):
+                quote = target_quote
             obligation["source_quote"] = quote
         for evidence in obligation.get("evidence", []):
             if set(evidence) == {"test_case_id", "step"}:
@@ -711,8 +797,14 @@ def _call_critic(settings, prompt, *, timeout_seconds=ASSESSMENT_ATTEMPT_SECONDS
     config.response_schema = _provider_schema(CriticReferenceOutput.model_json_schema())
     config.http_options.timeout = max(1, int(timeout_seconds * 1000))
     config.http_options.retry_options.attempts = 1
-    with genai.Client(api_key=settings.gemini_api_key) as client:
-        response = client.models.generate_content(model=settings.model_name, contents=prompt, config=config)
+    response = generate_direct_content(
+        genai.Client,
+        api_key=settings.gemini_api_key,
+        model=settings.model_name,
+        contents=prompt,
+        config=config,
+        timeout_seconds=timeout_seconds,
+    )
     if response.candidates and response.candidates[0].finish_reason not in (None, "STOP"):
         raise IncompleteCriticResponse
     return response.text or ""
@@ -746,17 +838,46 @@ def _invalid_evidence_code(exc):
     }.get(str(exc), "invalid_output_schema")
 
 
-def assess_delivered_suite(cases, requirements, context, *, settings=None, scope_plan=None, progress=None):
-    data, input_hash, _ = review_input(cases, requirements, context, scope_plan=scope_plan)
-    if not cases or not requirements or settings is None:
+def assess_delivered_suite(cases, requirements, context, *, settings=None, scope_plan=None, progress=None, selected_obligation=None):
+    data, input_hash, _ = review_input(cases, requirements, context, scope_plan=scope_plan, selected_obligation=selected_obligation)
+    reviewed_inputs = bind_reviewed_inputs({}, data)
+    assessment = _assess_review_data(data, input_hash, settings, progress)
+    assessment.update(reviewed_inputs)
+    return assessment
+
+
+def bind_reviewed_inputs(assessment, data):
+    """Record server-derived input hashes without adding fields to the critic prompt."""
+    reviewed_hash = _reviewed_case_hash(data["test_cases"])
+    if reviewed_hash is not None:
+        assessment["reviewed_case_content_hash"] = reviewed_hash
+    try:
+        requirements = [Requirement.model_validate(row, extra="forbid") for row in data["requirements"]]
+        requirement_hashes = {row.id: case_source_hash(row.model_dump(mode="json")) for row in requirements}
+        if len(requirement_hashes) != len(requirements):
+            return assessment
+        binding = {"requirement_hashes": requirement_hashes, "context": "absent"}
+        if data["context"] is not None:
+            context = EnrichInput.model_validate(data["context"], extra="forbid")
+            binding.update(context="applied", context_hash=case_source_hash(context.model_dump(mode="json")))
+    except TypeError, ValueError:
+        return assessment
+    assessment["reviewed_source_binding"] = binding
+    return assessment
+
+
+def _assess_review_data(data, input_hash, settings, progress):
+    case_count = len(data["test_cases"])
+    if not case_count or not data["requirements"] or settings is None:
         return unknown_assessment(data, input_hash, "No independent model assessment is available for this delivered suite.")
     budget = current_evaluation_limits.get().review_bytes or MAX_INPUT_BYTES
-    if scope_plan is None and len(cases) >= GROUP_REVIEW_MIN_CASES:
+    can_group = data["scope"] == "whole_requirements" and case_count >= GROUP_REVIEW_MIN_CASES
+    if can_group:
         groups = _plan_review_groups(data, input_hash, budget)
         if groups:
             return _assess_review_groups(data, input_hash, settings, groups, budget, progress)
     prompt = review_prompt(data, input_hash)
-    if scope_plan is None and len(cases) >= GROUP_REVIEW_MIN_CASES and (len(cases) > GROUP_REVIEW_MAX_CASES or len(prompt.encode()) > budget):
+    if can_group and (case_count > GROUP_REVIEW_MAX_CASES or len(prompt.encode()) > budget):
         assessment = _assess_batched_scope(data, input_hash, settings, budget, progress)
         if assessment is not None:
             return assessment
@@ -1094,7 +1215,48 @@ def assessment_tasks(assessment, cases):
     return tasks
 
 
+def _reviewed_case_hash(cases):
+    from ..services.suite_quality import reviewed_case_content_hash
+
+    try:
+        return reviewed_case_content_hash(cases)
+    except TypeError, ValueError:
+        return None
+
+
+def _capture_design_precheck(response, assessment):
+    evidence = response.setdefault("generation_evidence", {})
+    evidence.pop("design_precheck", None)
+    input_hash = assessment.get("input_hash")
+    if not isinstance(input_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", input_hash):
+        return
+    cases = response["test_cases"]
+    review = response.get("review") or {}
+    score, threshold = review.get("score"), review.get("threshold")
+    if type(score) is not int or type(threshold) is not int or type(review.get("approved")) is not bool:
+        return
+    content_hash = _reviewed_case_hash(cases)
+    if content_hash is None or content_hash != assessment.get("reviewed_case_content_hash"):
+        return
+    precheck = TestCaseDesignPrecheck(
+        passed=bool(
+            cases
+            and response.get("approved") is True
+            and review.get("approved") is True
+            and 0 <= threshold <= score <= 100
+            and not review.get("blocking_issues")
+            and not review.get("unmet_criteria")
+            and not response.get("generation_tasks")
+            and not any(placeholder_reason(case) for case in cases)
+        ),
+        case_content_hash=content_hash,
+        assessment_input_hash=input_hash,
+    )
+    evidence["design_precheck"] = precheck.model_dump(mode="json")
+
+
 def apply_assessment(response, assessment):
+    _capture_design_precheck(response, assessment)
     response["substantive_assessment"] = assessment
     tasks = assessment_tasks(assessment, response["test_cases"])
     response["generation_tasks"] = response.get("generation_tasks", []) + tasks

@@ -2,7 +2,7 @@ import useReviewDraft from "../../hooks/useReviewDraft";
 import DraftRecoveryNotice from "../reviews/DraftRecoveryNotice";
 import { Table, TableScroll, ListDetail, ResultCount, List, SelectableItem, ListItem, CollectionState } from "../ui/collections";
 import { Input, Button, Select } from "../ui/controls";
-import { Disclosure, Badge } from "../ui/surfaces";
+import { Disclosure, Badge, Surface } from "../ui/surfaces";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { createSavedCasePathResolver } from "../../app/savedCaseLinks";
@@ -49,10 +49,11 @@ function CaseReaderLayout({ singleCase, children, ...props }) {
 	return singleCase ? children[1] : <ListDetail {...props}>{children}</ListDetail>;
 }
 
-function CaseLinkControl({ path }) {
+function CaseLinkControl({ path, hasStepCitation }) {
 	const [copyStatus, setCopyStatus] = useState("");
 	const inputRef = useRef(null);
 	const url = new URL(path, window.location.href).href;
+	const linkType = hasStepCitation ? "cited step" : "case";
 	useEffect(() => {
 		if (copyStatus === "manual") inputRef.current?.focus();
 	}, [copyStatus]);
@@ -67,12 +68,12 @@ function CaseLinkControl({ path }) {
 	return (
 		<div className="test-case-link-control">
 			<Button variant="secondary" size="compact" onClick={copyLink}>
-				Copy case link
+				Copy {linkType} link
 			</Button>
-			{copyStatus === "copied" && <span role="status">Case link copied.</span>}
+			{copyStatus === "copied" && <span role="status">{hasStepCitation ? "Cited step link copied." : "Case link copied."}</span>}
 			{copyStatus === "manual" && (
 				<label>
-					Select and copy the case link
+					Select and copy the {linkType} link
 					<Input ref={inputRef} value={url} readOnly onFocus={(event) => event.currentTarget.select()} />
 				</label>
 			)}
@@ -88,11 +89,19 @@ export default function GeneratedTestCasesView({
 	savedSuite,
 	exactCasePath = "",
 	singleCase = false,
+	savedStep = null,
 	onReport,
+	onReadCase,
+	renderSelectedCaseRepair,
 	selectedId,
 	setSelectedId,
 	findingCaseId,
+	temporaryFindingCase,
 	onDismissFindingCase,
+	priorityCaseId,
+	focusPriorityCase = false,
+	onPriorityCaseOpened,
+	onDismissPriorityCase,
 	qualityIssues = [],
 	requirements = [],
 	substantiveAssessment = null,
@@ -109,8 +118,12 @@ export default function GeneratedTestCasesView({
 		initialValue: { query: "", selectedId: "", scrollTop: 0, changedIds: null },
 	});
 	const query = recovery.value.query ?? "";
-	const setQuery = (query) => {
+	const dismissOpenedCase = () => {
+		if (priorityCaseId) onDismissPriorityCase();
 		if (findingCaseId) onDismissFindingCase();
+	};
+	const setQuery = (query) => {
+		dismissOpenedCase();
 		recovery.setValue((old) => ({ ...old, query }));
 	};
 	const listRef = useRef(null);
@@ -123,6 +136,7 @@ export default function GeneratedTestCasesView({
 	}, [snapshotId]);
 	const searchId = useId();
 	const positionId = `${searchId}-position`;
+	const preconditionsId = `${searchId}-preconditions`;
 	const [filtersOpen, setFiltersOpen] = useState(false);
 	const visibleChanges = reviewGroup ? null : (changedIds ?? recovery.value.changedIds ?? null);
 	useEffect(() => {
@@ -135,7 +149,7 @@ export default function GeneratedTestCasesView({
 	const activeFilterCount = Number(Boolean(priority)) + Number(Boolean(automationIntent));
 	const hasCaseFilters = activeFilterCount > 0;
 	const saveFilters = (filters, clearSearch = false) => {
-		if (findingCaseId) onDismissFindingCase();
+		dismissOpenedCase();
 		recovery.setValue((old) => ({
 			...old,
 			query: clearSearch ? "" : old.query,
@@ -172,14 +186,17 @@ export default function GeneratedTestCasesView({
 		});
 	}, [testCases, groupIds, visibleChanges, priority, automationIntent, normalizedQuery]);
 	const findingCase = findingCaseId ? testCases.find((tc) => tc.id === findingCaseId) : null;
+	const priorityCase = priorityCaseId ? testCases.find((tc) => tc.id === priorityCaseId) : null;
 	const selected = singleCase
 		? testCases[0]
-		: findingCase || cases.find((tc) => tc.id === (selectedId || recovery.value.selectedId)) || cases[0];
+		: priorityCase || findingCase || cases.find((tc) => tc.id === (selectedId || recovery.value.selectedId)) || cases[0];
 	const selectedIndex = singleCase ? -1 : cases.indexOf(selected);
+	const visibleCaseId = selected?.id;
+	useEffect(() => onReadCase?.(visibleCaseId), [onReadCase, visibleCaseId]);
 	const resolveCasePath = useMemo(() => createSavedCasePathResolver(projectId, savedSuite), [projectId, savedSuite]);
 	const sharePath = useMemo(() => exactCasePath || resolveCasePath(selected), [exactCasePath, resolveCasePath, selected]);
 	const selectCase = (id) => {
-		if (findingCaseId) onDismissFindingCase();
+		dismissOpenedCase();
 		setSelectedId(id);
 		recovery.setValue((old) => ({ ...old, selectedId: id }));
 	};
@@ -187,6 +204,15 @@ export default function GeneratedTestCasesView({
 		titleRef.current?.focus({ preventScroll: true });
 		detailRef.current?.scrollIntoView({ block: "start", behavior: "instant" });
 	}, []);
+	useLayoutEffect(() => {
+		if (!focusPriorityCase || !priorityCase || !titleRef.current) return;
+		recovery.setValue((old) => ({ ...old, selectedId: priorityCase.id }));
+		focusSelectedCase();
+		onPriorityCaseOpened();
+	}, [focusPriorityCase, priorityCase?.id, focusSelectedCase]);
+	useLayoutEffect(() => {
+		if (temporaryFindingCase && findingCase?.id === visibleCaseId && visibleCaseId) focusSelectedCase();
+	}, [temporaryFindingCase, findingCase?.id, visibleCaseId, focusSelectedCase]);
 	const moveToCase = (index) => {
 		const next = cases[index];
 		if (!next) return;
@@ -197,9 +223,19 @@ export default function GeneratedTestCasesView({
 	useLayoutEffect(() => {
 		if (!focusAfterMove.current) return;
 		focusAfterMove.current = false;
-		focusSelectedCase();
-	}, [selected?.id, focusSelectedCase]);
+		if (visibleCaseId) focusSelectedCase();
+		else searchRef.current?.focus();
+	}, [visibleCaseId, focusSelectedCase]);
 	const steps = selected?.steps || [];
+	const citedSteps = singleCase && savedStep ? steps.filter((step) => step.step === savedStep) : [];
+	const citedStep = citedSteps.length === 1 ? citedSteps[0] : null;
+	const citedStepRef = useRef(null);
+	useLayoutEffect(() => {
+		const row = citedStepRef.current;
+		if (!row) return;
+		row.focus({ preventScroll: true });
+		row.scrollIntoView({ block: "center" });
+	}, [citedStep]);
 	const findings = selected
 		? qualityIssues.filter((issue) => new RegExp(`\\b${selected.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(issue))
 		: [];
@@ -344,8 +380,28 @@ export default function GeneratedTestCasesView({
 				<section ref={detailRef} className="test-review-detail" id="selected-test-case" aria-label="Selected test case" aria-live="polite">
 					{selected ? (
 						<>
-							{findingCase && selectedIndex < 0 && (
-								<p className="test-detail-meta">Opened from Improve tests. This case is outside the current filters.</p>
+							{(priorityCase || findingCase) && selectedIndex < 0 && (
+								<p className="test-detail-meta">
+									Opened from{" "}
+									{priorityCase
+										? "the generation result"
+										: temporaryFindingCase
+											? "Improve tests"
+											: (reviewGroup?.label ?? "Improve tests")}
+									. This case is outside the current filters.
+								</p>
+							)}
+							{temporaryFindingCase && findingCase && selectedIndex < 0 && (
+								<Button
+									variant="secondary"
+									size="compact"
+									onClick={() => {
+										focusAfterMove.current = true;
+										onDismissFindingCase();
+									}}
+								>
+									Return to filtered tests
+								</Button>
 							)}
 							<div className="test-case-identity">
 								<Badge icon={null} tone="info" className="case-id">
@@ -366,7 +422,7 @@ export default function GeneratedTestCasesView({
 								</h2>
 								{(sharePath || onReport) && (
 									<div className="test-detail-actions">
-										{sharePath && <CaseLinkControl key={sharePath} path={sharePath} />}
+										{sharePath && <CaseLinkControl key={sharePath} path={sharePath} hasStepCitation={Boolean(singleCase && savedStep)} />}
 										{onReport && (
 											<Button variant="secondary" size="compact" onClick={() => onReport(selected)}>
 												Report a problem
@@ -375,6 +431,13 @@ export default function GeneratedTestCasesView({
 									</div>
 								)}
 							</div>
+							{selected.description && <p className="test-case-purpose">{selected.description}</p>}
+							<Surface className="test-case-preconditions" aria-labelledby={preconditionsId}>
+								<h3 id={preconditionsId}>Preconditions</h3>
+								<p>{selected.preconditions?.trim() ? selected.preconditions : "No preconditions recorded."}</p>
+							</Surface>
+							{renderSelectedCaseRepair?.(selected, sharePath)}
+							{singleCase && savedStep && !citedStep && <p role="status">The cited step is unavailable in this saved case.</p>}
 							<div className="test-steps-heading">
 								<h3>Steps and expected results</h3>
 								<span>
@@ -397,7 +460,12 @@ export default function GeneratedTestCasesView({
 									</thead>
 									<tbody>
 										{steps.map((step, index) => (
-											<tr key={`${selected.id}-${index}`}>
+											<tr
+												key={`${selected.id}-${index}`}
+												id={step === citedStep ? `saved-case-step-${step.step}` : undefined}
+												ref={step === citedStep ? citedStepRef : undefined}
+												tabIndex={step === citedStep ? -1 : undefined}
+											>
 												<th scope="row">{step.step ?? index + 1}</th>
 												<td>
 													{step.action}
@@ -412,11 +480,6 @@ export default function GeneratedTestCasesView({
 							<h3>Expected result</h3>
 							<p>{selected.expected_result || "Not specified."}</p>
 							<div className="test-case-support">
-								<Disclosure>
-									<summary>Preconditions</summary>
-									<p>{selected.preconditions || "None specified."}</p>
-									{selected.description && <p>{selected.description}</p>}
-								</Disclosure>
 								{findings.length > 0 && (
 									<Disclosure className="test-inline-findings">
 										<summary>Quality findings for {selected.id}</summary>

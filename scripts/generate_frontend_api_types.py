@@ -29,6 +29,21 @@ class SelectedOperation(NamedTuple):
 SELECTED_OPERATIONS: tuple[SelectedOperation, ...] = (
     SelectedOperation("projectChangeAccept", "post", "/projects/{project_id}/changes/accept", "ProjectChangeAcceptRequest", "ProjectChangeAcceptResponse"),
     SelectedOperation("projectChangeResume", "post", "/projects/{project_id}/changes/resume", "ProjectChangeResumeRequest", "ProjectChangeResumeResponse"),
+    SelectedOperation(
+        "projectSyncRebindDrafts",
+        "post",
+        "/projects/{project_id}/changes/rebind-drafts",
+        "ProjectSyncRebindDraftsRequest",
+        "ProjectSyncRebindDraftsResponse",
+    ),
+    SelectedOperation("projectSyncAdmission", "get", "/projects/{project_id}/changes/admission", "ProjectSyncAdmissionRequest", "ProjectSyncAdmissionResponse"),
+    SelectedOperation(
+        "projectSyncAdmissionRelease",
+        "post",
+        "/projects/{project_id}/changes/admission/{operation_id}/release",
+        "ProjectSyncAdmissionReleaseRequest",
+        "ProjectSyncAdmissionReleaseResponse",
+    ),
     SelectedOperation("workspaceSummary", "get", "/workspace/summary", "WorkspaceSummaryGetRequest", "WorkspaceSummaryGetResponse"),
     SelectedOperation("projectsCreate", "post", "/projects", "ProjectsCreateRequest", "ProjectsCreateResponse"),
     SelectedOperation("projectsList", "get", "/projects", "ProjectsListRequest", "ProjectsListResponse"),
@@ -48,6 +63,13 @@ SELECTED_OPERATIONS: tuple[SelectedOperation, ...] = (
         "/projects/{project_id}/execution-runs/{run_record_id}",
         "ProjectExecutionRunRequest",
         "ProjectExecutionRunResponse",
+    ),
+    SelectedOperation(
+        "projectSavedFileReport",
+        "get",
+        "/projects/{project_id}/reports/{report_id}",
+        "ProjectSavedFileReportRequest",
+        "ProjectSavedFileReportResponse",
     ),
     SelectedOperation(
         "projectExecutionRequest",
@@ -77,10 +99,53 @@ SELECTED_OPERATIONS: tuple[SelectedOperation, ...] = (
         "projectImpactUpdateApply", "post", "/projects/{project_id}/impact-update/apply", "ProjectImpactUpdateApplyRequest", "ProjectImpactUpdateApplyResponse"
     ),
     SelectedOperation(
+        "projectImpactUpdateStatus",
+        "get",
+        "/projects/{project_id}/impact-update/status",
+        "ProjectImpactUpdateStatusRequest",
+        "ProjectImpactUpdateStatusResponse",
+    ),
+    SelectedOperation(
+        "projectImpactUpdateRelease",
+        "post",
+        "/projects/{project_id}/impact-update/{operation_id}/release",
+        "ProjectImpactUpdateReleaseRequest",
+        "ProjectImpactUpdateReleaseResponse",
+    ),
+    SelectedOperation(
         "projectTestCasesReview", "post", "/projects/{project_id}/test-cases/review", "ProjectTestCasesReviewRequest", "ProjectTestCasesReviewResponse"
     ),
     SelectedOperation(
+        "selectedCaseRepairStatus",
+        "get",
+        "/projects/{project_id}/test-cases/repair",
+        "SelectedCaseRepairStatusRequest",
+        "SelectedCaseRepairStatusResponse",
+    ),
+    SelectedOperation("selectedCaseRepair", "post", "/projects/{project_id}/test-cases/repair", "SelectedCaseRepairRequest", "SelectedCaseRepairResponse"),
+    SelectedOperation(
+        "selectedCaseRepairRelease",
+        "post",
+        "/projects/{project_id}/test-cases/repair/{operation_id}/release",
+        "SelectedCaseRepairReleaseRequest",
+        "SelectedCaseRepairReleaseResponse",
+    ),
+    SelectedOperation(
         "projectUseCasesGenerate", "post", "/projects/{project_id}/use-cases/generate", "ProjectUseCasesGenerateRequest", "ProjectUseCasesGenerateResponse"
+    ),
+    SelectedOperation(
+        "projectUseCasesRefreshStatus",
+        "get",
+        "/projects/{project_id}/use-cases/refresh",
+        "ProjectUseCasesRefreshStatusRequest",
+        "ProjectUseCasesRefreshStatusResponse",
+    ),
+    SelectedOperation(
+        "projectUseCasesRefreshRelease",
+        "post",
+        "/projects/{project_id}/use-cases/refresh/{operation_id}/release",
+        "ProjectUseCasesRefreshReleaseRequest",
+        "ProjectUseCasesRefreshReleaseResponse",
     ),
     SelectedOperation("projectUseCasesSave", "post", "/projects/{project_id}/use-cases", "ProjectUseCasesSaveRequest", "ProjectUseCasesSaveResponse"),
     SelectedOperation(
@@ -111,6 +176,20 @@ SELECTED_OPERATIONS: tuple[SelectedOperation, ...] = (
         "RequirementImportCompareResponse",
     ),
     SelectedOperation(
+        "requirementExtractionStatus",
+        "get",
+        "/projects/{project_id}/requirement-imports/extraction-status",
+        "RequirementExtractionStatusRequest",
+        "RequirementExtractionStatusResponse",
+    ),
+    SelectedOperation(
+        "releaseRequirementExtraction",
+        "post",
+        "/projects/{project_id}/requirement-imports/extraction-attempts/{operation_id}/release",
+        "ReleaseRequirementExtractionRequest",
+        "ReleaseRequirementExtractionResponse",
+    ),
+    SelectedOperation(
         "requirementImportRecovery",
         "post",
         "/projects/{project_id}/requirement-imports/recovery",
@@ -121,6 +200,51 @@ SELECTED_OPERATIONS: tuple[SelectedOperation, ...] = (
         "requirementHistory", "get", "/projects/{project_id}/requirements/{requirement_uid}/history", "RequirementHistoryRequest", "RequirementHistoryResponse"
     ),
     SelectedOperation("requirementReviews", "patch", "/projects/{project_id}/requirements/reviews", "RequirementReviewsRequest", "RequirementReviewsResponse"),
+    SelectedOperation(
+        "approvalContinuations", "get", "/projects/{project_id}/approval-continuations", "ApprovalContinuationsRequest", "ApprovalContinuationsResponse"
+    ),
+    SelectedOperation(
+        "approveAndPrepareScenarios",
+        "post",
+        "/projects/{project_id}/requirements/approve-and-prepare-scenarios",
+        "ApproveAndPrepareScenariosRequest",
+        "ApproveAndPrepareScenariosResponse",
+    ),
+    SelectedOperation(
+        "approveAndGenerateTests",
+        "post",
+        "/projects/{project_id}/use-cases/approve-and-generate-tests",
+        "ApproveAndGenerateTestsRequest",
+        "ApproveAndGenerateTestsResponse",
+    ),
+    SelectedOperation(
+        "generateTestsFromSavedApproval",
+        "post",
+        "/projects/{project_id}/approval-continuations/generate-tests-from-saved-approval",
+        "GenerateTestsFromSavedApprovalRequest",
+        "GenerateTestsFromSavedApprovalResponse",
+    ),
+    SelectedOperation(
+        "approvalContinuationCancel",
+        "post",
+        "/projects/{project_id}/approval-continuations/{run_id}/cancel",
+        "ApprovalContinuationCancelRequest",
+        "ApprovalContinuationCancelResponse",
+    ),
+    SelectedOperation(
+        "approvalContinuationRetry",
+        "post",
+        "/projects/{project_id}/approval-continuations/{run_id}/retry",
+        "ApprovalContinuationRetryRequest",
+        "ApprovalContinuationRetryResponse",
+    ),
+    SelectedOperation(
+        "savedReviewAdmissionRelease",
+        "post",
+        "/projects/{project_id}/approval-continuations/saved-review/{operation_id}/release",
+        "SavedReviewAdmissionReleaseRequest",
+        "SavedReviewAdmissionReleaseResponse",
+    ),
     SelectedOperation("jiraImport", "post", "/integrations/jira/import", "JiraImportRequest", "JiraImportResponse"),
     SelectedOperation("azureDevOpsImport", "post", "/integrations/azure-devops/import", "AzureDevOpsImportRequest", "AzureDevOpsImportResponse"),
     SelectedOperation("requirementsParse", "post", "/requirements/parse", "RequirementsParseRequest", "RequirementsParseResponse"),

@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import timedelta
 import json
-from threading import Event
+from threading import Barrier, Event
 import sys
 import unittest
 from typing import Any
@@ -22,11 +22,15 @@ from test_use_case_review_service import FakeFirestoreClient, _run_transaction
 
 from app.models import AuthUser, EnrichInput, GenerateTestCasesResponse, TestCase, TestStep
 from app.config import GenerationSettings, Settings
+from app.contracts.requirements import RequirementCoveragePlan
 from copy import deepcopy
 from fastapi import HTTPException
 import httpx
 from app.agents import substantive_review
+from app.agents.adk_runtime import _model_reservation
 from app.services import impact_update_service as service
+from app.services import project_draft_admission as admission
+from app.services import scoped_impact
 from app.services import test_case_suite_review as suite_review
 from app.routers.testcases import _append_project_generation_snapshots
 from app.services.workflow_project_service import ProjectConflictError, ProjectPermissionError, update_project
@@ -36,6 +40,7 @@ from app.services.impact_application_state import ApplicationLease, now
 from app.services.orchestrator_service import get_project_orchestrator_status
 from app.services.requirement_scope import approved_generation_requirements
 from app.services.test_case_review_progress import GenerationReviewProgress
+from app.services.use_case_review_service import review_use_case_snapshot
 from app.services.workflow_project_service import append_stage_snapshot, create_project, get_project
 from test_substantive_review_groups import critic_output
 
@@ -349,6 +354,190 @@ class ImpactUpdateServiceTests(unittest.TestCase):
             }
         )
 
+    def _demo_direct_impact(self):
+        project = self._seed_project(modified={"REQ-003", "REQ-010"}, include_semantic_neighbor=True)
+        old = project.current_snapshots["test_cases"]
+        old_sources = old.metadata["source_snapshot_ids"]
+        rows = project.current_snapshots["requirements"].payload["requirements"]
+        self.transaction_client.project = admission.DEMO_PROJECT_ID
+        self.transaction_client._emulator_host = "127.0.0.1:44124"
+        self.enterContext(
+            patch.dict(
+                "os.environ",
+                {
+                    "TCG_APPROVAL_SCENARIOS_ENABLED": "true",
+                    "FIREBASE_PROJECT_ID": admission.DEMO_PROJECT_ID,
+                    "FIRESTORE_EMULATOR_HOST": self.transaction_client._emulator_host,
+                    "GOOGLE_GENAI_USE_VERTEXAI": "false",
+                    "MODEL_NAME": "gemini-local-fixture",
+                    "ADK_SKILLS_ENABLED": "false",
+                    "ADK_MEMORY_ENABLED": "false",
+                    "PARALLEL_TEST_CASE_MAX_WORKERS": "1",
+                },
+            )
+        )
+        for module in (admission, scoped_impact):
+            self.enterContext(patch.object(module, "get_required_firestore_client", return_value=self.transaction_client))
+        self.enterContext(patch.object(admission, "transactional", side_effect=_run_transaction))
+        self.enterContext(patch("app.services.use_case_review_service.get_required_firestore_client", return_value=self.transaction_client))
+        self.enterContext(patch("app.services.use_case_review_service.transactional", side_effect=_run_transaction))
+
+        def save(stage, payload, operation, **kwargs):
+            return append_stage_snapshot(
+                project_id=project.project_id, stage=stage, payload=payload, actor=self.actor, request_id=f"demo-{stage}", operation=operation, **kwargs
+            )
+
+        current = save("requirements", {"requirements": rows}, "requirements.review", approved=True)
+        context = save("context", {"notes": "Use the saved payment form."}, "requirements.enrich", approved=True)
+        plan = save(
+            "use_cases",
+            {
+                "coverage_plan": _coverage_plan(rows),
+                "requirement_analysis": [{"requirement_id": row["id"], "requirement_text": row["text"]} for row in rows],
+            },
+            "use_cases.generate",
+            source_snapshot_id=current.snapshot_id,
+            metadata={
+                "source_requirements_snapshot_id": current.snapshot_id,
+                "source_context_snapshot_id": context.snapshot_id,
+                "use_case_refresh": {"previous_snapshot_id": old_sources["use_cases"]},
+                "scenario_refresh_predecessor": {
+                    "previous_requirements_snapshot_id": old_sources["requirements"],
+                    "source_test_cases_snapshot_id": old.snapshot_id,
+                    "previous_review_id": "prior-approved-scenario",
+                },
+            },
+        )
+        review = review_use_case_snapshot(
+            project_id=project.project_id,
+            snapshot_id=plan.snapshot_id,
+            base_project_revision=plan.project_revision,
+            decision="approve",
+            comment=None,
+            actor=self.actor,
+            request_id="explicit-approved-refresh",
+        )
+        self.assertTrue(review.use_cases_state.approved)
+        project = analyze_project_impact(
+            project_id=project.project_id, actor=self.actor, request_id="exact-impact", base_project_revision=review.project_revision
+        )
+        source = scoped_impact._load_source(self.transaction_client, project, self.actor)
+        self.assertEqual({job.previous_case.id for job in source.work.values()}, {"TC-003", "TC-010"})
+        self.assertEqual(len(source.work), 2)
+
+        def generate(payload, **kwargs):
+            self.assertEqual(_model_reservation.get()(), 25)
+            result = self._generate(payload, **kwargs)
+            data, input_hash, _ = substantive_review.review_input(
+                [TestCase.model_validate(row) for row in result["test_cases"]], payload.requirements, payload.context, scope_plan=payload.coverage_plan
+            )
+            _, raw = critic_output(substantive_review.review_prompt(data, input_hash))
+            result["substantive_assessment"] = substantive_review.bind_reviewed_inputs(
+                substantive_review.validate_assessment(json.dumps(raw), data, input_hash), data
+            )
+            return result
+
+        self.generator.side_effect = generate
+        return project, list(source.work)
+
+    def test_demo_direct_impact_commits_exact_receipt_and_preserves_raw_siblings(self):
+        project, selected = self._demo_direct_impact()
+        old = project.current_snapshots["test_cases"]
+        original = {row["id"]: row for row in old.payload["test_cases"]}
+        with self.assertRaises(HTTPException) as subset:
+            self._apply(project, accepted_recommendation_ids=selected[:1])
+        self.assertEqual(subset.exception.detail["code"], "scoped_impact_invalid_selection")
+        self.generator.assert_not_called()
+        service.enforce_billing_access.assert_not_called()
+
+        publish = service.append_stage_snapshot
+
+        def lose_reply(**kwargs):
+            publish(**kwargs)
+            raise RuntimeError("Synthetic commit reply lost")
+
+        def billing(**kwargs):
+            self.assertEqual(kwargs["quantity"], 2)
+            self.assertEqual(kwargs["firestore_client"], self.transaction_client)
+            receipt = self.transaction_client.collection("test_wallet_receipts").document(kwargs["source_event_id"])
+            kwargs["transaction"].create(receipt, {"quantity": 2})
+
+        service.record_billing_consumption.side_effect = billing
+        with patch.object(service, "append_stage_snapshot", side_effect=lose_reply):
+            updated = self._apply(project, accepted_recommendation_ids=selected)
+        self.assertEqual(self.generator.call_count, 2)
+        self.assertEqual(service.record_billing_consumption.call_count, 1)
+        self.assertEqual(self._apply(project, accepted_recommendation_ids=list(reversed(selected))), updated)
+        with self.assertRaises(HTTPException) as changed:
+            self._apply(project, accepted_recommendation_ids=selected[:1])
+        self.assertEqual(changed.exception.detail["code"], "project_draft_request_mismatch")
+        snapshot = updated.current_snapshots["test_cases"]
+        self.assertEqual([row["id"] for row in snapshot.payload["test_cases"]], list(original))
+        for row in snapshot.payload["test_cases"]:
+            before = original[row["id"]]
+            if row["id"] in {"TC-003", "TC-010"}:
+                self.assertEqual(row["artifact_version_number"], before["artifact_version_number"] + 1)
+                self.assertNotEqual(row["artifact_version_id"], before["artifact_version_id"])
+                self.assertEqual(row["artifact_item_id"], before["artifact_item_id"])
+            else:
+                self.assertEqual(row, before)
+        self.assertFalse(snapshot.approved)
+        self.assertEqual(snapshot.payload["substantive_assessment"]["status"], "unknown")
+        self.assertTrue(snapshot.metadata["review_retry_available"])
+        status = scoped_impact.scoped_impact_status(project.project_id, self.actor, request_id="apply")
+        self.assertEqual(status.result.result_snapshot_id, snapshot.snapshot_id)
+        self.assertEqual(status.result.source_snapshot_id, old.snapshot_id)
+        self.assertFalse(status.blocked)
+        self.assertEqual(len([key for key in self.store if key.startswith("test_wallet_receipts/")]), 1)
+
+    def test_demo_impact_reuses_exact_completed_checkpoints_after_wallet_rollback_and_owner_release(self):
+        project, selected = self._demo_direct_impact()
+        source = project.current_snapshots["test_cases"]
+        service.record_billing_consumption.side_effect = HTTPException(409, "Synthetic wallet rollback")
+        with self.assertRaises(HTTPException) as failure:
+            self._apply(project, accepted_recommendation_ids=selected)
+        self.assertEqual(failure.exception.detail, "Synthetic wallet rollback")
+        self.assertEqual(get_project(project.project_id, actor=self.actor).current_snapshots["test_cases"], source)
+        self.assertEqual(self.generator.call_count, 2)
+        self.assertFalse(any(key.startswith("usage_events/") for key in self.store))
+        recovery = scoped_impact.scoped_impact_status(project.project_id, self.actor, request_id="apply")
+        self.assertIsNone(recovery.result)
+        self.assertEqual(recovery.attempt.state, "interrupted")
+        with self.assertRaises(HTTPException) as contention:
+            self._apply(project, request_id="before-release", accepted_recommendation_ids=selected)
+        self.assertEqual(contention.exception.detail["code"], "project_draft_busy")
+        self.assertTrue(scoped_impact.release_scoped_impact(project.project_id, self.actor, recovery.attempt.operation_id, recovery.attempt.fence))
+        service.record_billing_consumption.side_effect = None
+        updated = self._apply(project, request_id="explicit-recovery", accepted_recommendation_ids=selected)
+        self.assertEqual(self.generator.call_count, 2)
+        self.assertEqual(updated.current_snapshots["test_cases"].metadata["targeted_generation_reused_count"], 2)
+        self.assertFalse(any(key.endswith("/impact_recovery/demo-current") for key in self.store))
+
+    def test_demo_impact_parallel_workers_share_one_physical_request_cap(self):
+        project, selected = self._demo_direct_impact()
+        barrier = Barrier(2, timeout=5)
+        physical_calls = []
+
+        def attempt(*_args, **_kwargs):
+            for _ in range(13):
+                barrier.wait()
+                _model_reservation.get()()
+                physical_calls.append(True)
+                barrier.wait()
+            self.fail("The twenty-fifth request crossed the shared cap.")
+
+        self.generator.side_effect = attempt
+        with (
+            patch.dict("os.environ", {"PARALLEL_TEST_CASE_MAX_WORKERS": "2"}),
+            self.assertRaises(HTTPException) as rejected,
+        ):
+            self._apply(project, accepted_recommendation_ids=selected)
+        self.assertEqual(rejected.exception.detail["code"], "project_draft_budget_unavailable")
+        self.assertEqual(len(physical_calls), 24)
+        self.assertEqual(self.generator.call_count, 2)
+        service.record_billing_consumption.assert_not_called()
+        self.assertEqual(get_project(project.project_id, actor=self.actor).current_snapshots["test_cases"], project.current_snapshots["test_cases"])
+
     def test_replay_returns_durable_receipt_without_versions_generation_or_usage(self):
         project = self._analyzed()
         first = self._apply(project)
@@ -363,6 +552,25 @@ class ImpactUpdateServiceTests(unittest.TestCase):
         self.assertNotIn("max_parallel_workers", self.generator.call_args.kwargs)
         self.assertEqual(self.store, before)
         self.assertEqual(len([k for k in self.store if k.startswith("usage_events/")]), 1)
+
+    def test_demo_gate_defers_targeted_impact_generation_but_keeps_receipt_readback(self):
+        project = self._analyzed()
+        before = deepcopy(self.store)
+        with patch.object(service, "draft_admission_client", return_value=self.transaction_client), self.assertRaises(HTTPException) as deferred:
+            self._apply(project)
+        self.assertEqual(deferred.exception.status_code, 409)
+        self.assertEqual(deferred.exception.detail["code"], "project_draft_refresh_deferred")
+        self.assertEqual(self.store, before)
+        self.generator.assert_not_called()
+        service.enforce_billing_access.assert_not_called()
+
+        saved = self._apply(project)
+        before_replay = deepcopy(self.store)
+        with patch.object(service, "draft_admission_client", return_value=self.transaction_client):
+            self.assertEqual(self._apply(project), saved)
+        self.assertEqual(self.store, before_replay)
+        self.generator.assert_called_once()
+        service.enforce_billing_access.assert_called_once()
 
     def test_concurrent_request_joins_active_lease(self):
         project = self._analyzed()
@@ -617,11 +825,13 @@ class ImpactUpdateServiceTests(unittest.TestCase):
 
     def test_removed_requirement_deprecates_linked_test_case(self) -> None:
         project = self._seed_project(omit={"REQ-005"})
-        analyzed_project = analyze_project_impact(project_id=project.project_id, actor=self.actor, request_id="req-impact")
-
-        updated_project = apply_project_impact_update(
-            project_id=analyzed_project.project_id, actor=self.actor, request_id="req-apply", base_project_revision=analyzed_project.current_revision
-        )
+        with patch.object(service, "draft_admission_client", return_value=self.transaction_client) as admission:
+            analyzed_project = analyze_project_impact(project_id=project.project_id, actor=self.actor, request_id="req-impact")
+            admission.assert_not_called()
+            updated_project = self._apply(analyzed_project)
+            admission.assert_called_once()
+        self.generator.assert_not_called()
+        service.enforce_billing_access.assert_not_called()
         test_cases = {item["id"]: item for item in updated_project.current_snapshots["test_cases"].payload["test_cases"]}
 
         self.assertEqual(test_cases["TC-005"]["status"], "Deprecated")
@@ -877,18 +1087,109 @@ class ImpactUpdateServiceTests(unittest.TestCase):
             request_id="review-test",
         )
 
-    def _generated_suite_pending_review(self):
+    def _generated_suite_pending_review(self, *, provenance=None):
         project = self._seed_project()
         project_path = f"qa_projects/{project.project_id}"
         use_cases = project.current_snapshots["use_cases"]
-        self.store[project_path]["stage_state"]["use_cases"]["metadata"]["latest_human_review"] = {
+        context_snapshot = None
+        if provenance == "selected":
+            context_snapshot = append_stage_snapshot(
+                project_id=project.project_id,
+                stage="context",
+                payload={
+                    "notes": "Review saved checkout behavior.",
+                    "diagram_links": [],
+                    "image_links": [],
+                    "grounded_context": {
+                        "artifact_sources": [{"id": "kept", "label": "Checkout"}, {"id": "removed", "label": "Admin"}],
+                        "ui_elements": [
+                            {"id": "checkout", "source_id": "kept", "name": "Checkout", "description": "Submit an order"},
+                            {"id": "settings", "source_id": "removed", "name": "Settings", "description": "Open admin settings"},
+                        ],
+                    },
+                },
+                operation="requirements.enrich",
+                actor=self.actor,
+                request_id="proof-context",
+                approved=True,
+            )
+        if provenance:
+            requirements_id = project.current_snapshots["requirements"].snapshot_id
+            use_cases = append_stage_snapshot(
+                project_id=project.project_id,
+                stage="use_cases",
+                payload=use_cases.payload,
+                operation="use_cases.generate",
+                actor=self.actor,
+                request_id="proof-plan",
+                approved=True,
+                source_snapshot_id=requirements_id,
+                metadata={
+                    "source_requirements_snapshot_id": requirements_id,
+                    **({"source_context_snapshot_id": context_snapshot.snapshot_id} if context_snapshot else {"source_context_omitted": True}),
+                },
+            )
+        human_review = {
             "snapshot_id": use_cases.snapshot_id,
             "decision": "approve",
         }
+        if provenance:
+            human_review.update(review_id="proof-scenario-review", reviewer_user_id=self.actor.sub, resulting_project_revision=use_cases.project_revision)
+        self.store[project_path]["stage_state"]["use_cases"]["metadata"]["latest_human_review"] = human_review
+        project = get_project(project.project_id, actor=self.actor)
+        requirements = approved_generation_requirements(project)
         reason = "Independent assessment provider unavailable; review is required."
         rows = deepcopy(project.current_snapshots["test_cases"].payload["test_cases"])
         for row in rows:
             row.update(preconditions="Open the provisioned fixture.", expected_result="The recorded result is displayed.")
+        metadata = {
+            "source_snapshot_ids": {stage: project.current_snapshots[stage].snapshot_id for stage in ("requirements", "use_cases")},
+            "source_requirement_hashes": {row.id: case_source_hash(row.model_dump(mode="json")) for row in requirements},
+            "source_context_hash": None,
+        }
+        if provenance:
+            rows[0]["steps"][0]["test_data"] = "  QA–ß  "
+            rows[1]["steps"][0]["test_data"] = ""
+            rows.append(
+                {
+                    **deepcopy(rows[0]),
+                    "id": "TC-RETIRED",
+                    "status": "Deprecated",
+                    "artifact_item_id": "tc-item-retired",
+                    "artifact_version_id": "tc-version-retired",
+                }
+            )
+            metadata.update(
+                source_requirements_snapshot_id=requirements_id,
+                source_use_case_snapshot_id=use_cases.snapshot_id,
+                generation_base_project_revision=project.current_revision,
+                source_use_case_hashes={
+                    scenario.id: case_source_hash(scenario.model_dump(mode="json"))
+                    for group in use_cases.payload["coverage_plan"]
+                    for scenario in RequirementCoveragePlan.model_validate(group).scenarios
+                },
+            )
+            if context_snapshot:
+                context = EnrichInput.model_validate(
+                    {
+                        **context_snapshot.payload,
+                        "requirements": requirements,
+                        "project_id": project.project_id,
+                        "base_project_revision": project.current_revision,
+                        "diagram_links": None,
+                        "image_links": None,
+                    }
+                )
+                context.grounded_context.artifact_sources = context.grounded_context.artifact_sources[:1]
+                context.grounded_context.ui_elements = context.grounded_context.ui_elements[:1]
+                metadata["source_snapshot_ids"]["context"] = context_snapshot.snapshot_id
+                metadata.update(
+                    source_context_snapshot_id=context_snapshot.snapshot_id,
+                    source_context_hash=case_source_hash(context.model_dump(mode="json")),
+                    source_context_artifact_ids=["kept"],
+                )
+            else:
+                metadata["source_context_omitted"] = True
         snapshot = append_stage_snapshot(
             project_id=project.project_id,
             stage="test_cases",
@@ -905,11 +1206,7 @@ class ImpactUpdateServiceTests(unittest.TestCase):
             actor=self.actor,
             request_id="original-generation",
             source_snapshot_id=use_cases.snapshot_id,
-            metadata={
-                "source_snapshot_ids": {stage: project.current_snapshots[stage].snapshot_id for stage in ("requirements", "use_cases")},
-                "source_requirement_hashes": {row.id: case_source_hash(row.model_dump(mode="json")) for row in approved_generation_requirements(project)},
-                "source_context_hash": None,
-            },
+            metadata=metadata,
             base_project_revision=project.current_revision,
         )
         return get_project(project.project_id, actor=self.actor), f"{project_path}/snapshots/{snapshot.snapshot_id}"
@@ -1020,6 +1317,125 @@ class ImpactUpdateServiceTests(unittest.TestCase):
             patch.object(suite_review, "get_settings", return_value=self.model_settings) as settings,
         ):
             yield settings
+
+    def test_saved_suite_reassessment_publishes_exact_proof_without_rewriting_cases(self):
+        for provenance in ("absent", "selected"):
+            with self.subTest(provenance=provenance):
+                project, original_path = self._generated_suite_pending_review(provenance=provenance)
+                original = deepcopy(self.store[original_path])
+                assessments = []
+
+                def critic(settings, prompt, **kwargs):
+                    data, output = critic_output(prompt)
+                    assessments.append(data)
+                    return json.dumps(output)
+
+                with self._mock_grouped_suite_review(critic):
+                    result = self._review_saved_suite(project)
+                    count = len(assessments)
+                    self.assertEqual(self._review_saved_suite(project).current_revision, result.current_revision)
+                    self.assertEqual(len(assessments), count)
+
+                self.assertGreater(count, 0)
+                for assessed in assessments:
+                    self.assertNotIn("TC-RETIRED", {row["id"] for row in assessed["test_cases"]})
+                    if provenance == "selected":
+                        self.assertEqual([source["id"] for source in assessed["context"]["grounded_context"]["artifact_sources"]], ["kept"])
+                    else:
+                        self.assertIsNone(assessed.get("context"))
+                snapshot = result.current_snapshots["test_cases"]
+                published = self.store[f"qa_projects/{project.project_id}/snapshots/{snapshot.snapshot_id}"]
+                proof = published["metadata"]["suite_design_proof"]
+                self.assertEqual(proof["suite_snapshot_id"], snapshot.snapshot_id)
+                self.assertEqual(proof["scenario_snapshot_id"], project.current_snapshots["use_cases"].snapshot_id)
+                self.assertEqual(proof["scenario_review_id"], "proof-scenario-review")
+                self.assertEqual(result.suite_quality.source_freshness, "current")
+                self.assertEqual(result.suite_quality.design_status, "complete")
+                self.assertEqual(result.suite_quality.human_acceptance, "unavailable")
+                self.assertEqual(result.suite_quality.deprecated_case_count, 1)
+                self.assertEqual(snapshot.source_snapshot_id, original["snapshot_id"])
+                self.assertEqual(snapshot.metadata["source_test_cases_snapshot_id"], original["snapshot_id"])
+                for key in (
+                    "source_requirement_hashes",
+                    "source_use_case_hashes",
+                    "source_context_hash",
+                    "source_context_artifact_ids",
+                    "source_context_omitted",
+                ):
+                    self.assertEqual(snapshot.metadata.get(key), original["metadata"].get(key))
+                self.assertEqual(published["payload"]["test_cases"], original["payload"]["test_cases"])
+                self.assertEqual(published["payload"]["test_cases"][0]["steps"][0]["test_data"], "  QA–ß  ")
+                self.assertEqual(published["payload"]["test_cases"][1]["steps"][0]["test_data"], "")
+                self.assertEqual(self.store[original_path], original)
+        self.generator.assert_not_called()
+
+    def test_previously_verified_suite_reassesses_exact_rows_under_shared_admission(self):
+        pending, _ = self._generated_suite_pending_review(provenance="absent")
+        assessments = []
+
+        def critic(settings, prompt, **kwargs):
+            data, output = critic_output(prompt)
+            assessments.append(data)
+            return json.dumps(output)
+
+        with self._mock_grouped_suite_review(critic):
+            previous = self._review_saved_suite(pending)
+        suite = previous.current_snapshots["test_cases"]
+        original_path = f"qa_projects/{previous.project_id}/snapshots/{suite.snapshot_id}"
+        original = deepcopy(self.store[original_path])
+        self.assertEqual(previous.suite_quality.design_status, "complete")
+        case = suite.payload["test_cases"][0]
+        source = previous.current_snapshots["requirements"].payload["requirements"][0]
+        finding = {
+            "requirement_id": source["id"],
+            "source_quote": source["text"],
+            "obligation": "Verify the durable result after reload",
+            "status": "unmet",
+            "reason": "The exact saved assertion lacks a durable observation.",
+            "evidence": [{"test_case_id": case["id"], **{key: case["steps"][0][key] for key in ("step", "action", "expected")}}],
+            "assessment_method": "deterministic_regression_guard",
+        }
+        self.transaction_client.project = admission.DEMO_PROJECT_ID
+        self.transaction_client._emulator_host = "127.0.0.1:44124"
+        with (
+            patch.object(substantive_review, "known_regression_findings", return_value=([finding], [])),
+            self._mock_grouped_suite_review(critic),
+        ):
+            current = get_project(previous.project_id, actor=self.actor)
+            self.assertEqual(current.suite_quality.source_freshness, "current")
+            self.assertEqual(current.suite_quality.design_status, "unknown")
+            self.assertIn("design_reassessment_required", current.suite_quality.reason_codes)
+            with patch.object(suite_review, "draft_admission_client", return_value=None), self.assertRaises(HTTPException) as disabled:
+                self._review_saved_suite(current)
+            self.assertEqual(disabled.exception.status_code, 409)
+            with (
+                patch.object(suite_review, "draft_admission_client", return_value=self.transaction_client),
+                patch.object(admission, "demo_client_matches", return_value=True),
+                patch.object(admission, "transactional", side_effect=_run_transaction),
+            ):
+                result = self._review_saved_suite(current)
+                dispatched = len(assessments)
+                self.assertEqual(self._review_saved_suite(current).current_revision, result.current_revision)
+                self.assertEqual(len(assessments), dispatched)
+                receipt = admission.read_draft_attempt_result(
+                    self.transaction_client,
+                    project_id=current.project_id,
+                    actor_id=self.actor.sub,
+                    request_id="review-test",
+                    operation=suite_review.REVIEW_OPERATION,
+                    source_snapshot_id=suite.snapshot_id,
+                    base_revision=current.current_revision,
+                )
+                self.assertTrue(receipt)
+        snapshot = result.current_snapshots["test_cases"]
+        published = self.store[f"qa_projects/{result.project_id}/snapshots/{snapshot.snapshot_id}"]
+        self.assertEqual(result.suite_quality.design_status, "incomplete")
+        self.assertFalse(result.reviewed_design_available)
+        self.assertEqual(snapshot.source_snapshot_id, suite.snapshot_id)
+        self.assertEqual(published["payload"]["test_cases"], original["payload"]["test_cases"])
+        self.assertIn(finding["obligation"], [row["obligation"] for row in snapshot.payload["substantive_assessment"]["obligations"]])
+        self.assertEqual(self.store[original_path], original)
+        self.generator.assert_not_called()
 
     def test_saved_suite_grouped_review_publishes_verified_gaps_but_not_an_unavailable_review(self):
         project, path = self._generated_suite_pending_review()
@@ -1281,7 +1697,11 @@ class ImpactUpdateServiceTests(unittest.TestCase):
                     self.assertTrue(snapshot.approved)
                     self.assertEqual(snapshot.source_snapshot_id, draft.snapshot_id)
                     self.assertEqual(snapshot.payload["test_cases"], draft.payload["test_cases"])
-                    self.assertEqual(snapshot.payload["generation_evidence"], draft.payload["generation_evidence"])
+                    evidence = dict(snapshot.payload["generation_evidence"])
+                    precheck = evidence.pop("design_precheck")
+                    self.assertTrue(precheck["passed"])
+                    self.assertEqual(precheck["assessment_input_hash"], snapshot.payload["substantive_assessment"]["input_hash"])
+                    self.assertEqual(evidence, {key: value for key, value in draft.payload["generation_evidence"].items() if key != "design_precheck"})
                     self.assertNotIn(progress_path, self.store)
                     self.assertFalse(any(key.startswith(("test_case_sets/", "usage_events/")) for key in self.store))
 
@@ -1437,6 +1857,17 @@ class ImpactUpdateServiceTests(unittest.TestCase):
         self.assertEqual(self.store[path], saved)
         self.assertEqual(get_project(project.project_id, actor=self.actor).current_snapshots["test_cases"].snapshot_id, saved["snapshot_id"])
 
+    def test_saved_suite_review_rejects_recorded_narrower_scope_before_independent_review(self):
+        project, path = self._suite_pending_review()
+        self.store[path]["payload"]["coverage_plan"].pop()
+        with patch.object(suite_review, "assess_delivered_suite") as critic:
+            with self.assertRaises(HTTPException) as rejected:
+                self._review_saved_suite(project)
+        self.assertEqual(rejected.exception.status_code, 409)
+        self.assertIn("narrower requirement scope", rejected.exception.detail)
+        critic.assert_not_called()
+        self.assertEqual(get_project(project.project_id, actor=self.actor).current_revision, project.current_revision)
+
     def test_corrected_suite_can_be_reviewed_after_current_use_cases_are_approved(self):
         project, _ = self._suite_pending_review()
         context = append_stage_snapshot(
@@ -1454,7 +1885,11 @@ class ImpactUpdateServiceTests(unittest.TestCase):
             operation="quality.feedback.apply",
             actor=self.actor,
             request_id="correction",
-            metadata={"source_context_snapshot_id": context.snapshot_id},
+            metadata={
+                "source_context_snapshot_id": context.snapshot_id,
+                "source_use_case_snapshot_id": project.current_snapshots["use_cases"].snapshot_id,
+                "source_context_hash": "older-generation-context",
+            },
         )
         with patch.object(suite_review, "assess_delivered_suite") as critic:
             with self.assertRaises(HTTPException) as upstream:
@@ -1484,7 +1919,13 @@ class ImpactUpdateServiceTests(unittest.TestCase):
         self.assertEqual(critic.call_args.args[2].notes, "The test fixture has been provisioned.")
         self.assertTrue(updated.stage_state["test_cases"].approved)
         self.assertFalse(updated.stage_state["test_cases"].stale)
-        self.assertEqual(updated.current_snapshots["test_cases"].payload["test_cases"], corrected.payload["test_cases"])
+        reassessed = updated.current_snapshots["test_cases"]
+        self.assertEqual(reassessed.payload["test_cases"], corrected.payload["test_cases"])
+        self.assertEqual(reassessed.metadata["source_use_case_snapshot_id"], plan.snapshot_id)
+        self.assertEqual(reassessed.metadata["source_context_snapshot_id"], context.snapshot_id)
+        self.assertEqual(reassessed.metadata["reviewed_suite_source_provenance"], corrected.metadata)
+        self.assertNotIn("source_context_hash", reassessed.metadata)
+        self.assertNotIn("suite_design_proof", reassessed.metadata)
 
     def test_owner_archived_unapproved_and_stale_inputs_stop_before_generation(self):
         project = self._seed_project(modified={"REQ-003"})

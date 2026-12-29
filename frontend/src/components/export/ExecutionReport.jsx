@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { API_CONTRACT_ENDPOINTS } from "../../api/generated/api-contracts";
 import RouteLink from "../../app/RouteLink";
 import { buildSavedCasePath } from "../../app/savedCaseLinks";
+import { buildExecutionFindingsPath, hasExecutionFindingEvidence, readExactSavedExecutionRun } from "../../app/executionFindings";
 import { List, ListItem, CollectionState } from "../ui/collections";
 import { Button } from "../ui/controls";
 import { Disclosure } from "../ui/surfaces";
@@ -9,6 +9,7 @@ import { formatExecutionCaseStatus } from "../automation/automationEvidence";
 import { ExecutionIssues, RunnerIssues } from "../automation/ExecutionIssues";
 
 const REPORT_PATH_LIMIT = 8;
+const PROJECT_WORKSPACES_V2 = import.meta.env.VITE_PROJECT_WORKSPACES_V2 === "true";
 
 function latestExecutionReport(executionRunResult, currentProject) {
 	if (executionRunResult?.run_id) {
@@ -112,7 +113,14 @@ function CaseOutcomes({ results, caseNavigation }) {
 	);
 }
 
-function PlaywrightExecutionReport({ report, notice, onRetry, caseNavigation }) {
+function PlaywrightExecutionReport({
+	report,
+	notice,
+	onRetry,
+	caseNavigation,
+	findingsLink,
+	emptyMessage = "No Playwright execution report has been recorded yet.",
+}) {
 	const summary = report?.summary || {};
 	const reportPaths = normalizeReportPaths(report);
 	const visibleReportPaths = reportPaths.slice(0, REPORT_PATH_LIMIT);
@@ -159,6 +167,7 @@ function PlaywrightExecutionReport({ report, notice, onRetry, caseNavigation }) 
 					{report.historical && <p className="helper-text">Historical run from project revision {report.project_revision}.</p>}
 					<RunnerIssues issues={report.issues} />
 					{!notice && <CaseOutcomes results={report.results} caseNavigation={caseNavigation} />}
+					{findingsLink && <p className="execution-finding-next-action">{findingsLink}</p>}
 					{report.artifacts_root && (
 						<p className="helper-text">
 							Artifacts root: <code>{report.artifacts_root}</code>
@@ -182,45 +191,43 @@ function PlaywrightExecutionReport({ report, notice, onRetry, caseNavigation }) 
 				</div>
 			) : !notice ? (
 				<CollectionState as="div" kind="empty" className="playwright-report-card empty">
-					<p>No Playwright execution report has been recorded yet.</p>
+					<p>{emptyMessage}</p>
 				</CollectionState>
 			) : null}
 		</div>
 	);
 }
 
-function SavedExecutionReport({ projectId, runRecordId, fallbackReport, request, location, navigate }) {
+function SavedExecutionReport({
+	projectId,
+	runRecordId,
+	fallbackReport,
+	expectedSuiteSnapshotId,
+	findingsEnabled,
+	request,
+	location,
+	navigate,
+	caseReturnPath,
+}) {
 	const [result, setResult] = useState(null);
 	const [attempt, setAttempt] = useState(0);
-	const fetchRun = useEffectEvent((signal) => {
-		const path = API_CONTRACT_ENDPOINTS.projectExecutionRun.path
-			.replace("{project_id}", encodeURIComponent(projectId))
-			.replace("{run_record_id}", encodeURIComponent(runRecordId));
-		return request(path, { signal });
-	});
+	const fetchRun = useEffectEvent((signal) =>
+		readExactSavedExecutionRun({ projectId, runRecordId, expectedSuiteSnapshotId, request, signal })
+	);
 
 	useEffect(() => {
 		const controller = new AbortController();
 		async function load() {
 			try {
-				const response = await fetchRun(controller.signal);
-				if (response.status === 404 || response.status === 403) {
-					if (!controller.signal.aborted) setResult({ notice: "Saved evidence for this run is unavailable." });
-					return;
-				}
-				if (!response.ok) throw new Error("Run lookup failed.");
-				const run = await response.json();
-				if (run?.project_id !== projectId || run?.run_record_id !== runRecordId || !run?.run_id) {
-					throw new Error("The saved evidence did not match the selected run.");
-				}
-				if (!controller.signal.aborted) setResult({ run });
+				const run = await fetchRun(controller.signal);
+				if (!controller.signal.aborted) setResult(run ? { run } : { notice: "Saved evidence for this run is unavailable." });
 			} catch {
 				if (!controller.signal.aborted) setResult({ notice: "Couldn’t load saved evidence for this run.", retryable: true });
 			}
 		}
 		load();
 		return () => controller.abort();
-	}, [projectId, runRecordId, attempt]);
+	}, [projectId, runRecordId, expectedSuiteSnapshotId, attempt]);
 
 	const retry = () => {
 		setResult(null);
@@ -233,9 +240,10 @@ function SavedExecutionReport({ projectId, runRecordId, fallbackReport, request,
 				snapshotId: result.run.source_snapshot_id,
 				returnResultId: returnCase?.projectId === projectId && returnCase.runRecordId === runRecordId ? returnCase.resultId : null,
 				openCase: (path, resultId) => {
-					const query = new URLSearchParams(location.search);
+					const query = new URLSearchParams(caseReturnPath ? "" : location.search);
 					query.set("run", runRecordId);
-					navigate(`${location.pathname}?${query}${location.hash}`, {
+					const returnPath = `${caseReturnPath || location.pathname}?${query}${caseReturnPath ? "" : location.hash}`;
+					navigate(returnPath, {
 						replace: true,
 						state: { ...location.state, runCase: { projectId, runRecordId, resultId } },
 					});
@@ -249,25 +257,54 @@ function SavedExecutionReport({ projectId, runRecordId, fallbackReport, request,
 			notice={result ? result.notice : "Loading saved run evidence…"}
 			onRetry={result?.retryable ? retry : undefined}
 			caseNavigation={caseNavigation}
+			findingsLink={
+				findingsEnabled && hasExecutionFindingEvidence(result?.run) ? (
+					<RouteLink to={buildExecutionFindingsPath(projectId, result.run)} navigate={navigate}>
+						Review quality findings for this run
+					</RouteLink>
+				) : null
+			}
 		/>
 	);
 }
 
-export default function ExecutionReport({ currentProject, executionRunResult, runRecordId, request, location, navigate }) {
+export default function ExecutionReport({
+	currentProject,
+	accountId,
+	executionRunResult,
+	currentSuiteSnapshotId,
+	runRecordId,
+	request,
+	location,
+	navigate,
+	caseReturnPath,
+}) {
 	const projectId = currentProject?.project_id;
-	const latest = latestExecutionReport(executionRunResult, currentProject);
+	const expectedSuiteSnapshotId = runRecordId ? undefined : currentSuiteSnapshotId;
+	const latest =
+		expectedSuiteSnapshotId === undefined
+			? latestExecutionReport(executionRunResult, currentProject)
+			: expectedSuiteSnapshotId && executionRunResult?.source_snapshot_id === expectedSuiteSnapshotId
+				? executionRunResult
+				: null;
 	const savedRunId = runRecordId || latest?.run_record_id || savedRecordIdForSnapshot(latest, currentProject);
 	return savedRunId && projectId ? (
 		<SavedExecutionReport
-			key={JSON.stringify([projectId, savedRunId, Boolean(runRecordId)])}
+			key={JSON.stringify([accountId, projectId, savedRunId, Boolean(runRecordId), expectedSuiteSnapshotId])}
 			projectId={projectId}
 			runRecordId={savedRunId}
+			findingsEnabled={PROJECT_WORKSPACES_V2 && currentProject.status === "active"}
 			fallbackReport={runRecordId ? null : latest}
+			expectedSuiteSnapshotId={expectedSuiteSnapshotId}
 			request={request}
 			location={location}
 			navigate={navigate}
+			caseReturnPath={caseReturnPath}
 		/>
 	) : (
-		<PlaywrightExecutionReport report={runRecordId ? null : latest} />
+		<PlaywrightExecutionReport
+			report={runRecordId ? null : latest}
+			emptyMessage={expectedSuiteSnapshotId === undefined ? undefined : "No Playwright execution report matches this saved suite."}
+		/>
 	);
 }

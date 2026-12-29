@@ -1,24 +1,34 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import sys
+from threading import Event
 import unittest
 from unittest.mock import patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.agents.adk_runtime import _model_reservation
 from app.models import AuthUser, Requirement, RequirementsWorkflowResponse
 from app.contracts.billing import BillingAccount, BillingUserProfile
+from app.contracts.guidance import GuidanceManifest
 from app.contracts.requirement_imports import ImportApplyInput, ImportRecoveryInput, RequirementImportPreview, RequirementReviewsInput
 from app.routers import integrations_azure_devops, integrations_jira, requirements as requirement_routes
+from app.services import approval_continuation as continuation_service
+from app.services.approval_continuation import OUTBOX_COLLECTION, ContinuationOptions
 from app.services.billing_service import BillingAccessContext
+from app.services.project_inputs import manifest_from_payload
 from app.services.requirement_reconciliation import canonical_requirements, build_preview, reconcile
 from app.services.requirement_source_evidence import bind_document_evidence
+from app.services import project_draft_admission as admission
+from app.services import provider_journey_budget as journeys
 from app.services import requirement_import_service as service
 from app.services import requirement_import_publication as publication
-from app.utils.workflow_diagnostics import RETAINED_REQUIREMENT_DRAFT_WARNING, REVIEW_SCHEMA_INVALID
+from app.utils.workflow_diagnostics import RETAINED_REQUIREMENT_DRAFT_WARNING, REVIEW_SCHEMA_INVALID, source_extraction_warning
 from app.agents.requirement_matching_agent import suggest_matches
 from app.main import app, get_current_user
 from test_use_case_review_service import FakeFirestoreClient, FakeTransaction, _run_transaction
@@ -335,13 +345,26 @@ class ImportPersistenceTests(unittest.TestCase):
         self.p = preview()
         self.repo.save(self.p, ACTOR, [], {})
 
+    def save_context(self):
+        root = f"qa_projects/{PID}"
+        requirements = self.store[f"{root}/snapshots/original"]["payload"]["requirements"]
+        self.store[f"{root}/snapshots/context"] = {
+            **snapshot([], "context", 7),
+            "stage": "context",
+            "payload": {"requirements": deepcopy(requirements), "notes": "Project notes"},
+        }
+        self.store[root]["stage_state"]["context"] = {"current_snapshot_id": "context", "version": 1, "approved": True, "stale": False}
+
     def test_stage_does_not_publish_and_apply_is_complete_after_reload(self):
+        self.save_context()
         before = deepcopy(self.store[f"qa_projects/{PID}"])
         self.assertEqual(self.repo.list_pending(PID, ACTOR)[0].import_id, self.p.import_id)
         self.assertEqual(before["current_revision"], 7)
         project = self.repo.apply(PID, self.p.import_id, ACTOR, choices(self.p), "request")
         self.assertEqual(project.current_revision, 8)
         self.assertEqual(len(project.current_snapshots["requirements"].payload["requirements"]), 10)
+        self.assertTrue(project.stage_state["context"].stale)
+        self.assertEqual(project.current_snapshots["context"].snapshot_id, "context")
         self.assertTrue(project.stage_state["test_cases"].stale)
         self.assertEqual(project.current_snapshots["test_cases"].payload["test_cases"][0]["id"], "TC-001")
         self.assertEqual(len(self.store[f"qa_projects/{PID}/snapshots/original"]["payload"]["requirements"]), 8)
@@ -481,6 +504,156 @@ class ImportPersistenceTests(unittest.TestCase):
         self.assertEqual(rows[0]["review_status"], "Approved")
         self.assertEqual(rows[-1]["id"], "REQ-010")
 
+    def test_local_historical_recovery_replays_pending_and_requires_new_request_after_cancel(self):
+        self.enable_extraction_admission()
+        client, _, _ = self.extraction_client()
+        project = f"qa_projects/{PID}"
+        self.store[f"{project}/snapshots/older"] = snapshot([requirement(1)], "older", 1)
+        self.store[f"{project}/snapshots/another"] = snapshot([requirement(2)], "another", 1)
+        root = f"/projects/{PID}/requirement-imports"
+        body = {"base_project_revision": 7, "baseline_snapshot_id": "older", "incoming_snapshot_id": "original"}
+        first_key = {"X-Request-ID": "historical-first"}
+        alias_key = {"X-Request-ID": "historical-alias"}
+        fresh_key = {"X-Request-ID": "historical-fresh"}
+
+        with patch.object(service, "suggest_matches", side_effect=AssertionError("Local recovery must not contact a model")) as matcher:
+            before = deepcopy(self.store)
+            self.client.fail_on_create_segment = "/requirement_import_receipts/recovery-request-"
+            with self.assertRaisesRegex(RuntimeError, "synthetic create failure"):
+                client.post(f"{root}/recovery", json=body, headers=first_key)
+            self.client.fail_on_create_segment = None
+            self.assertEqual(self.store, before)
+            same = client.post(f"{root}/recovery", json={**body, "baseline_snapshot_id": "original"})
+            self.assertEqual(same.status_code, 422)
+
+            first = client.post(f"{root}/recovery", json=body, headers=first_key)
+            self.assertEqual(first.status_code, 200, first.text)
+            first_id = first.json()["import_id"]
+            self.assertIn("Compared the saved snapshots without model matching. Review unmatched requirements manually.", first.json()["warnings"])
+            self.assertEqual(client.post(f"{root}/recovery", json=body, headers=alias_key).json(), first.json())
+            changed = client.post(f"{root}/recovery", json={**body, "baseline_snapshot_id": "another"}, headers=first_key)
+            self.assertEqual(changed.status_code, 409)
+            with patch.dict(os.environ, {"TCG_APPROVAL_SCENARIOS_ENABLED": "false"}):
+                self.assertEqual(client.post(f"{root}/recovery", json=body, headers=first_key).json(), first.json())
+            self.assertEqual(client.delete(f"{root}/{first_id}").status_code, 204)
+            for key in (first_key, alias_key):
+                self.assertEqual(client.post(f"{root}/recovery", json=body, headers=key).status_code, 409)
+
+            with patch.dict(os.environ, {"TCG_APPROVAL_SCENARIOS_ENABLED": "false"}):
+                fresh = client.post(f"{root}/recovery", json=body, headers=fresh_key)
+            self.assertEqual(fresh.status_code, 200, fresh.text)
+            self.assertNotEqual(fresh.json()["import_id"], first_id)
+            self.assertEqual(client.post(f"{root}/recovery", json=body, headers=fresh_key).json(), fresh.json())
+            pending = [row for row in client.get(root).json() if row["recovery_snapshot_ids"]]
+            self.assertEqual(pending, [fresh.json()])
+            self.store[project]["current_revision"] = 8
+            self.assertEqual(client.post(f"{root}/recovery", json=body, headers=fresh_key).status_code, 409)
+        matcher.assert_not_called()
+        self.assertEqual(self._rows("billing_consumption"), [])
+        self.assertEqual(self._rows("usage_events"), [])
+
+    def test_historical_noop_and_review_only_restore_do_not_reset_the_current_budget(self):
+        self.enable_extraction_admission()
+        client, _, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+
+        def extract(*_args, **_kwargs):
+            _model_reservation.get()()
+            return workflow
+
+        with patch.object(requirement_routes, "extract_requirements", side_effect=extract):
+            staged = self._extract(client, "historical-enrolled-intake")
+        self.assertEqual(staged.status_code, 200, staged.text)
+        preview = RequirementImportPreview.model_validate(staged.json())
+        journey_id = self.repo.read(PID, preview.import_id, ACTOR)["extraction"][journeys.BUDGET_FIELD]
+        budget_path = f"{project}/provider_journeys/{journey_id}"
+        applied = self.repo.apply(PID, preview.import_id, ACTOR, choices(preview), "history-intake-apply")
+        original = applied.current_snapshots["requirements"]
+        selected = original.payload["requirements"][-1]
+
+        def review(revision, status, key):
+            return self.repo.review(
+                PID,
+                ACTOR,
+                RequirementReviewsInput(
+                    base_project_revision=revision,
+                    idempotency_key=key,
+                    reviews=[{"requirement_uid": selected["requirement_uid"], "review_status": status, "quality_flags": selected["quality_flags"]}],
+                ),
+                key,
+            )
+
+        def recovery(project_detail, key):
+            new = project_detail.current_snapshots["requirements"]
+            prepared = service.prepare_recovery(
+                PID,
+                ACTOR,
+                ImportRecoveryInput(
+                    base_project_revision=project_detail.current_revision,
+                    baseline_snapshot_id=original.snapshot_id,
+                    incoming_snapshot_id=new.snapshot_id,
+                ),
+                request_id=key,
+            )
+            uid_by_text = {row.text: row.requirement_uid for row in prepared.current_requirements}
+            decisions = ImportApplyInput(
+                base_project_revision=prepared.base_project_revision,
+                idempotency_key=f"{key}-apply",
+                decisions=[
+                    {"candidate_id": row.candidate_id, "action": "keep", "target_requirement_uid": uid_by_text[row.requirement.text]}
+                    for row in prepared.candidates
+                ],
+            )
+            return prepared, decisions
+
+        same = review(applied.current_revision, selected["review_status"], "historical-same-review")
+        unchanged, keep = recovery(same, "historical-noop")
+        path = f"{project}/requirement_imports/{unchanged.import_id}"
+        self.store[path]["import_id"] = "different-import"
+        with self.assertRaises(HTTPException) as forged:
+            self.repo.apply(PID, unchanged.import_id, ACTOR, keep, "historical-noop-apply")
+        self.assertEqual(forged.exception.status_code, 409)
+        self.store[path]["import_id"] = unchanged.import_id
+        before = deepcopy(self.store)
+        with self.assertRaises(HTTPException) as refused:
+            self.repo.apply(PID, unchanged.import_id, ACTOR, keep, "historical-noop-apply")
+        self.assertEqual((refused.exception.status_code, refused.exception.detail["code"]), (409, "recovery_no_changes"))
+        self.assertEqual(self.store, before)
+
+        approved = review(same.current_revision, "Approved", "historical-changed-review")
+        restored, apply = recovery(approved, "historical-restore-review")
+        final = self.repo.apply(PID, restored.import_id, ACTOR, apply, "historical-restore-review-apply")
+        snapshot_id = final.current_snapshots["requirements"].snapshot_id
+        self.assertEqual(self.store[f"{project}/snapshots/{snapshot_id}"][journeys.BUDGET_FIELD], journey_id)
+        self.assertEqual(self.store[budget_path]["requirements_snapshot_id"], snapshot_id)
+        self.assertEqual(self.store[budget_path]["requests_reserved"], 16)
+        self.assertEqual(final.current_snapshots["requirements"].payload["requirements"][-1]["review_status"], selected["review_status"])
+        rebuilt = service.prepare_recovery(
+            PID,
+            ACTOR,
+            ImportRecoveryInput(base_project_revision=final.current_revision, baseline_snapshot_id="original", incoming_snapshot_id=snapshot_id),
+            request_id="historical-rebuild-identical-sources",
+        )
+        known = {row.text: row.requirement_uid for row in rebuilt.current_requirements}
+        decisions = ImportApplyInput(
+            base_project_revision=rebuilt.base_project_revision,
+            idempotency_key="historical-rebuilt-apply",
+            decisions=[
+                {
+                    "candidate_id": row.candidate_id,
+                    "action": "keep" if row.requirement.text in known else "add",
+                    "target_requirement_uid": known.get(row.requirement.text),
+                }
+                for row in rebuilt.candidates
+            ],
+        )
+        identical_sources = self.repo.apply(PID, rebuilt.import_id, ACTOR, decisions, "historical-rebuilt-apply")
+        rebuilt_id = identical_sources.current_snapshots["requirements"].snapshot_id
+        self.assertEqual(self.store[f"{project}/snapshots/{rebuilt_id}"][journeys.BUDGET_FIELD], journey_id)
+        self.assertEqual(self.store[budget_path]["requirements_snapshot_id"], rebuilt_id)
+        self.assertEqual(self.store[budget_path]["requests_reserved"], 16)
+        self.assertEqual(len(self._rows("billing_consumption")), 1)
+
     def test_review_is_durable_and_invalidates_pending_preview(self):
         payload = RequirementReviewsInput(
             base_project_revision=7,
@@ -491,6 +664,143 @@ class ImportPersistenceTests(unittest.TestCase):
         self.assertEqual(result.current_snapshots["requirements"].payload["requirements"][0]["review_status"], "Rejected")
         with self.assertRaises(HTTPException):
             self.repo.apply(PID, self.p.import_id, ACTOR, choices(self.p), "stale")
+
+    def test_review_preserves_fresh_matching_context_and_stales_dependent_suite(self):
+        root = f"qa_projects/{PID}"
+        self.store[f"{root}/snapshots/original"]["payload"]["requirements"][0]["review_status"] = "Needs Review"
+        self.store[root]["stage_state"]["requirements"]["approved"] = False
+        self.save_context()
+        payload = RequirementReviewsInput(
+            base_project_revision=7,
+            idempotency_key="review-with-context",
+            reviews=[{"requirement_uid": self.p.current_requirements[0].requirement_uid, "review_status": "Approved", "quality_flags": ["Ambiguous"]}],
+        )
+        before = service.get_project(PID, actor=ACTOR)
+        result = self.repo.review(PID, ACTOR, payload, "review")
+        self.assertTrue(result.stage_state["requirements"].approved)
+        self.assertEqual(result.stage_state["context"], before.stage_state["context"])
+        self.assertEqual(result.current_snapshots["context"], before.current_snapshots["context"])
+        self.assertTrue(result.stage_state["test_cases"].stale)
+        self.assertEqual(result.current_snapshots["test_cases"], before.current_snapshots["test_cases"])
+
+    def test_review_does_not_keep_context_with_different_recorded_requirement_text(self):
+        self.save_context()
+        self.store[f"qa_projects/{PID}/snapshots/context"]["payload"]["requirements"][0]["text"] = "Context was analyzed from older wording."
+        payload = RequirementReviewsInput(
+            base_project_revision=7,
+            idempotency_key="review-with-incompatible-context",
+            reviews=[{"requirement_uid": self.p.current_requirements[0].requirement_uid, "review_status": "Approved"}],
+        )
+        result = self.repo.review(PID, ACTOR, payload, "review")
+        self.assertTrue(result.stage_state["context"].stale)
+        self.assertEqual(result.current_snapshots["context"].snapshot_id, "context")
+
+    def review_payload(self):
+        return RequirementReviewsInput(
+            base_project_revision=7,
+            idempotency_key="scope-approval",
+            reviews=[{"requirement_uid": self.p.current_requirements[0].requirement_uid, "review_status": "Approved"}],
+        )
+
+    def review_receipt(self, payload):
+        return self.store[f"qa_projects/{PID}/requirement_import_receipts/{service.digest(payload.idempotency_key)}"]
+
+    def test_scope_approval_enqueues_the_canonical_prospective_scope_and_replays_exactly(self):
+        root = f"qa_projects/{PID}"
+        rows = self.store[f"{root}/snapshots/original"]["payload"]["requirements"]
+        rows[0]["review_status"] = "Needs Review"
+        rows[1].update(clarification_status="deferred", review_status="Needs Review")
+        rows[2].update(clarification_status="excluded", review_status="Rejected")
+        self.store[root]["stage_state"]["requirements"]["approved"] = False
+        self.save_context()
+        payload = self.review_payload()
+        options = ContinuationOptions(settings_fingerprint="a" * 64, max_provider_requests=4)
+
+        project = self.repo.review(PID, ACTOR, payload, "approve-and-prepare", continuation=options)
+        self.assertFalse(project.stage_state["requirements"].approved)
+        snapshot_id = project.current_snapshots["requirements"].snapshot_id
+        self.assertEqual(project.stage_state["context"].current_snapshot_id, "context")
+        receipt = self.review_receipt(payload)
+        self.assertEqual(receipt["fingerprint"], service.digest(["review", payload.model_dump(mode="json")]))
+        self.assertEqual(receipt["snapshot_id"], snapshot_id)
+        run_id = receipt["continuation_run_id"]
+        run = self.store[f"{root}/orchestrator_runs/{run_id}"]
+        outbox = self.store[f"{OUTBOX_COLLECTION}/{run_id}"]
+        self.assertEqual(outbox["run_id"], run_id)
+        self.assertEqual(outbox["project_id"], PID)
+        self.assertEqual(run["project_revision"], project.current_revision)
+        self.assertEqual(run["actor_user_id"], ACTOR.sub)
+        self.assertEqual(run["request_id"], "approve-and-prepare")
+        intent = run["continuation"]
+        self.assertEqual(intent["stage"], "prepare_scenarios")
+        self.assertEqual(intent["approval_id"], snapshot_id)
+        self.assertEqual(intent["source_snapshot_ids"], {"requirements": snapshot_id, "context": "context"})
+        self.assertEqual(intent["requirement_ids"], ["REQ-001", "REQ-004", "REQ-005", "REQ-006", "REQ-007", "REQ-008"])
+        self.assertEqual(intent["options"], options.model_dump(mode="json"))
+        self.assertNotIn("continuation_run_id", project.model_dump())
+
+        committed = deepcopy(self.store)
+        self.repo.review(PID, ACTOR, payload, "replay", continuation=options)
+        self.assertEqual(self.store, committed)
+        self.assertEqual(self.client.transactions[-1].operations, [])
+        for changed in (None, ContinuationOptions(settings_fingerprint="b" * 64)):
+            with self.subTest(changed=changed):
+                with self.assertRaises(HTTPException) as error:
+                    self.repo.review(PID, ACTOR, payload, "changed-replay", continuation=changed)
+                self.assertEqual(error.exception.status_code, 409)
+                self.assertEqual(self.store, committed)
+
+    def test_legacy_scope_approval_does_not_enqueue_or_upgrade_on_replay(self):
+        payload = self.review_payload()
+        project = self.repo.review(PID, ACTOR, payload, "approve-only")
+        self.assertEqual(project.current_revision, 8)
+        self.assertNotIn("continuation_options_fingerprint", self.review_receipt(payload))
+        committed = deepcopy(self.store)
+        with self.assertRaises(HTTPException) as error:
+            self.repo.review(PID, ACTOR, payload, "attempt-upgrade", continuation=ContinuationOptions(settings_fingerprint="a" * 64))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertFalse(any(path.startswith(f"{OUTBOX_COLLECTION}/") or "/orchestrator_runs/" in path for path in self.store))
+        self.assertEqual(self.store, committed)
+
+    def test_scope_approval_records_why_continuation_is_blocked(self):
+        root = f"qa_projects/{PID}"
+        self.save_context()
+        initial_store = deepcopy(self.store)
+        payload = self.review_payload()
+        options = ContinuationOptions(settings_fingerprint="a" * 64)
+        for reason in ("requirements_not_eligible", "requirements_not_current", "context_not_current"):
+            with self.subTest(reason=reason):
+                self.store.clear()
+                self.store.update(deepcopy(initial_store))
+                if reason == "requirements_not_eligible":
+                    self.store[f"{root}/snapshots/original"]["payload"]["requirements"][1].update(clarification_status="open", review_status="Needs Review")
+                elif reason == "requirements_not_current":
+                    self.store[root]["stage_state"]["requirements"]["stale"] = True
+                else:
+                    self.store[f"{root}/snapshots/context"]["payload"]["requirements"][1]["text"] = "Incompatible saved wording"
+
+                project = self.repo.review(PID, ACTOR, payload, "approve", continuation=options)
+                self.assertEqual(project.current_revision, 8)
+                receipt = self.review_receipt(payload)
+                self.assertEqual(receipt["continuation_blocked_reason"], reason)
+                self.assertNotIn("continuation_run_id", receipt)
+                self.assertFalse(any(path.startswith(f"{OUTBOX_COLLECTION}/") or "/orchestrator_runs/" in path for path in self.store))
+
+    def test_scope_approval_rolls_back_when_continuation_or_receipt_cannot_commit(self):
+        payload = self.review_payload()
+        options = ContinuationOptions(settings_fingerprint="a" * 64)
+        before = deepcopy(self.store)
+        for segment in (OUTBOX_COLLECTION, "/requirement_import_receipts/"):
+            with self.subTest(segment=segment):
+                self.client.fail_on_create_segment = segment
+                with self.assertRaisesRegex(RuntimeError, "synthetic create failure"):
+                    self.repo.review(PID, ACTOR, payload, "approve", continuation=options)
+                self.assertEqual(self.store, before)
+        self.client.fail_on_create_segment = None
+        project = self.repo.review(PID, ACTOR, payload, "retry", continuation=options)
+        run = self.store[f"qa_projects/{PID}/orchestrator_runs/{self.review_receipt(payload)['continuation_run_id']}"]
+        self.assertIsNone(run["continuation"]["source_snapshot_ids"]["context"])
+        self.assertEqual(run["project_revision"], project.current_revision)
 
     def test_legacy_project_import_routes_fail_closed_before_extraction(self):
         app.dependency_overrides[get_current_user] = lambda: ACTOR
@@ -636,6 +946,433 @@ class ImportPersistenceTests(unittest.TestCase):
         self.assertEqual(self._extract(client, "file-extraction").status_code, 409)
         self.assertEqual(len(self._rows("billing_consumption")), 1)
 
+    def enable_extraction_admission(self):
+        self.client.project = admission.DEMO_PROJECT_ID
+        self.client._emulator_host = "127.0.0.1:9090"
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "TCG_APPROVAL_SCENARIOS_ENABLED": "true",
+                    "FIREBASE_PROJECT_ID": self.client.project,
+                    "FIRESTORE_EMULATOR_HOST": self.client._emulator_host,
+                    "ADK_SKILLS_ENABLED": "false",
+                    "ADK_MEMORY_ENABLED": "false",
+                    "GOOGLE_GENAI_USE_VERTEXAI": "false",
+                },
+            )
+        )
+        self.enterContext(patch.object(admission, "get_required_firestore_client", return_value=self.client))
+        self.enterContext(patch.object(admission, "transactional", side_effect=_run_transaction))
+
+    def test_demo_extraction_fences_inflight_replays_and_bounds_matching_before_atomic_preview(self):
+        self.enable_extraction_admission()
+        client, _, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+        self.store[project]["stage_state"]["use_cases"] = {"current_snapshot_id": "plan"}
+        ready, allow_publish = Event(), Event()
+        requests = []
+
+        def extract(*_args, **_kwargs):
+            reserve = _model_reservation.get()
+            for _ in range(admission.REQUIREMENT_EXTRACTION_REQUEST_CAP - 1):
+                requests.append(reserve())
+            ready.set()
+            self.assertTrue(allow_publish.wait(5))
+            return workflow
+
+        def match(*_args):
+            reserve = _model_reservation.get()
+            requests.append(reserve())
+            with self.assertRaises(HTTPException) as exhausted:
+                reserve()
+            self.assertEqual(exhausted.exception.detail["code"], "project_draft_budget_unavailable")
+            return {}, True
+
+        stage = publication.stage_extraction
+
+        def lose_commit_response(*args, **kwargs):
+            stage(*args, **kwargs)
+            raise RuntimeError("Synthetic lost transaction reply")
+
+        status_path = f"/projects/{PID}/requirement-imports/extraction-status"
+        with (
+            patch.object(requirement_routes, "extract_requirements", side_effect=extract) as model,
+            patch.object(service, "suggest_matches", side_effect=match) as matcher,
+            patch.object(publication, "stage_extraction", side_effect=lose_commit_response),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            first = pool.submit(self._extract, client, "overlapping-demo-intake")
+            try:
+                self.assertTrue(ready.wait(5))
+                running = client.get(status_path).json()
+                attempt = running["attempt"]
+                self.assertTrue(running["blocked"])
+                self.assertEqual((attempt["state"], attempt["source_snapshot_id"]), ("running", "original"))
+                duplicate = self._extract(client, "overlapping-demo-intake")
+                self.assertEqual(duplicate.status_code, 409)
+                self.assertEqual(duplicate.json()["detail"]["code"], "project_draft_busy")
+                self.assertEqual(self._extract(client, "overlapping-demo-intake", content=b"Changed file").status_code, 409)
+                with self.assertRaises(HTTPException) as overlapping_review:
+                    admission.claim_draft_attempt(
+                        self.client,
+                        project_id=PID,
+                        actor_id=ACTOR.sub,
+                        request_id="overlapping-review",
+                        operation="test_cases.review",
+                        source_snapshot_ids={"requirements": "original", "use_cases": "plan", "test_cases": "tests", "context": None},
+                        base_revision=7,
+                        max_requests=24,
+                        deadline_seconds=60,
+                    )
+                self.assertEqual(overlapping_review.exception.detail["code"], "project_draft_busy")
+                release_path = f"/projects/{PID}/requirement-imports/extraction-attempts/{attempt['operation_id']}/release"
+                self.assertEqual(client.post(release_path, json={"fence": attempt["fence"]}).status_code, 409)
+            finally:
+                allow_publish.set()
+            saved = first.result(timeout=5)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(self._extract(client, "overlapping-demo-intake").json(), saved.json())
+            self.assertEqual(self._extract(client, "overlapping-demo-intake", content=b"Changed file").status_code, 409)
+
+        model.assert_called_once()
+        matcher.assert_called_once()
+        self.assertEqual(len(requests), admission.REQUIREMENT_EXTRACTION_REQUEST_CAP)
+        self.assertTrue(all(0 < timeout <= 25 for timeout in requests))
+        self.assertEqual(client.get(status_path).json(), {"enabled": True, "blocked": False, "attempt": None})
+        import_id = saved.json()["import_id"]
+        attempt_record = self.store[f"{project}/project_draft_attempts/{attempt['operation_id']}"]
+        self.assertEqual(attempt_record["result_import_id"], import_id)
+        self.assertEqual(attempt_record["state"], "completed")
+        self.assertEqual(attempt_record["provider_requests_reserved"], admission.REQUIREMENT_EXTRACTION_REQUEST_CAP)
+        self.assertEqual(self.store[project]["current_revision"], 7)
+        [usage] = self._rows("usage_events")
+        [consumption] = self._rows("billing_consumption")
+        self.assertEqual(consumption["source_event_id"], usage["event_id"])
+        self.assertEqual(usage["metadata"]["import_id"], import_id)
+
+    def test_demo_first_file_binds_absent_requirements_and_refuses_held_guidance_before_dispatch(self):
+        self.enable_extraction_admission()
+        client, _, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+        self.store[project]["stage_state"].pop("requirements")
+        before = deepcopy(self.store)
+        with (
+            patch.dict(os.environ, {"ADK_MEMORY_ENABLED": "true", "ADK_GUIDANCE_STAGES": "requirements"}),
+            patch("app.services.guidance_dependency.prepare_run") as guidance,
+            patch.object(requirement_routes, "extract_requirements") as model,
+        ):
+            refused = self._extract(client, "first-file")
+            self.assertEqual(refused.status_code, 409, refused.text)
+            guidance.assert_not_called()
+            model.assert_not_called()
+        self.assertEqual(self.store, before)
+
+        inputs = manifest_from_payload(self.store[project])
+        stale_guidance = GuidanceManifest(
+            manifest_id="stale", stage="requirements", model="gemini-3.8-flash", project_inputs=inputs.model_copy(update={"revision": inputs.revision + 1})
+        )
+        with (
+            patch("app.services.guidance_dependency.prepare_run", return_value=stale_guidance),
+            patch.object(requirement_routes, "extract_requirements") as model,
+        ):
+            superseded = self._extract(client, "first-file")
+            self.assertEqual(superseded.status_code, 409, superseded.text)
+            model.assert_not_called()
+        self.assertEqual(self.store, before)
+
+        with patch.object(requirement_routes, "extract_requirements", return_value=workflow) as model:
+            saved = self._extract(client, "first-file")
+        self.assertEqual(saved.status_code, 200, saved.text)
+        model.assert_called_once()
+        self.assertEqual(saved.json()["current_requirements"], [])
+        [attempt] = [row for key, row in self.store.items() if key.startswith(f"{project}/project_draft_attempts/")]
+        self.assertEqual(attempt["source_snapshot_ids"], {"requirements": None})
+        self.assertEqual(attempt["state"], "completed")
+        self.assertEqual(attempt["provider_requests_reserved"], 0)
+        self.assertEqual(attempt["result_import_id"], saved.json()["import_id"])
+        self.assertEqual(self.store[project], before[project])
+
+    def test_file_journey_links_exact_preview_apply_and_scope_and_retains_uncertain_reservations(self):
+        self.enable_extraction_admission()
+        self.enterContext(patch.object(continuation_service, "transactional", side_effect=_run_transaction))
+        client, _, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+
+        def extract(*_args, **_kwargs):
+            _model_reservation.get()()
+            return workflow
+
+        with patch.object(requirement_routes, "extract_requirements", side_effect=extract) as model:
+            saved = self._extract(client, "journey-file")
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(self._extract(client, "journey-file").json(), saved.json())
+        model.assert_called_once()
+        preview = RequirementImportPreview.model_validate(saved.json())
+        preview_record = self.repo.read(PID, preview.import_id, ACTOR)
+        journey_id = preview_record["extraction"][journeys.BUDGET_FIELD]
+        budget_path = f"{project}/provider_journeys/{journey_id}"
+        budget = self.store[budget_path]
+        self.assertEqual(budget["request_limit"], 79)
+        self.assertEqual(budget["requests_reserved"], 16)
+        self.assertEqual(budget["slots"][journeys.INTAKE_STAGE]["result_id"], preview.import_id)
+        self.assertTrue(budget["preview_saved"])
+        self.assertIsNone(budget["requirements_snapshot_id"])
+        self.assertEqual(budget.pop("intake_operation"), journeys.INTAKE_STAGE)
+
+        applied = self.repo.apply(PID, preview.import_id, ACTOR, choices(preview), "journey-apply")
+        applied_id = applied.stage_state["requirements"].current_snapshot_id
+        self.assertEqual(self.store[budget_path]["requirements_snapshot_id"], applied_id)
+        self.assertEqual(self.repo.read(PID, preview.import_id, ACTOR)["applied_snapshot_id"], applied_id)
+        scope = RequirementReviewsInput(
+            base_project_revision=applied.current_revision,
+            idempotency_key="journey-scope",
+            reviews=[
+                {"requirement_uid": row["requirement_uid"], "review_status": "Approved"}
+                for row in applied.current_snapshots["requirements"].payload["requirements"]
+            ],
+        )
+        options = ContinuationOptions(settings_fingerprint="a" * 64, max_provider_requests=7, deadline_seconds=240)
+        approved = self.repo.review(PID, ACTOR, scope, "journey-scope", continuation=options)
+        approved_id = approved.stage_state["requirements"].current_snapshot_id
+        self.assertTrue(approved.stage_state["requirements"].approved)
+        self.assertEqual(self.store[budget_path]["requirements_snapshot_id"], approved_id)
+        receipt = self.review_receipt(scope)
+        run_id = receipt["continuation_run_id"]
+        self.assertEqual(self.store[f"{project}/orchestrator_runs/{run_id}"]["continuation"][journeys.BUDGET_FIELD], journey_id)
+
+        claim = continuation_service.claim_stage(self.client, project_id=PID, run_id=run_id)
+        self.assertIsNotNone(claim)
+        continuation_service.mark_dispatched(self.client, claim, provider_requests=7)
+        with self.assertRaises(continuation_service.ContinuationConflict):
+            continuation_service.mark_dispatched(self.client, claim, provider_requests=7)
+        continuation_service.stop_stage(self.client, claim, reason="scenario_preparation_failed")
+        self.assertTrue(continuation_service.cancel_stage(self.client, project_id=PID, run_id=run_id, actor_id=ACTOR.sub))
+        self.assertEqual(self.store[budget_path]["requests_reserved"], 23)
+        self.assertEqual(self.store[budget_path]["slots"]["prepare_scenarios"]["attempt_id"], run_id)
+
+        repeat = scope.model_copy(update={"base_project_revision": approved.current_revision, "idempotency_key": "journey-scope-again"})
+        reviewed = self.repo.review(PID, ACTOR, repeat, "journey-scope-again", continuation=options)
+        self.assertTrue(reviewed.stage_state["requirements"].approved)
+        self.assertEqual(self.review_receipt(repeat)["continuation_blocked_reason"], journeys.EXHAUSTED)
+        self.assertEqual(self.store[budget_path]["requests_reserved"], 23)
+        self.assertFalse(any(key.startswith(f"{OUTBOX_COLLECTION}/") for key in self.store))
+
+    def test_enrolled_compare_replays_one_successor_and_preserves_the_intake_budget(self):
+        self.enable_extraction_admission()
+        self.enterContext(patch.object(continuation_service, "transactional", side_effect=_run_transaction))
+        self.repo.cancel(PID, self.p.import_id, ACTOR)
+        client, _, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+
+        def extract(*_args, **_kwargs):
+            _model_reservation.get()()
+            return workflow
+
+        with patch.object(requirement_routes, "extract_requirements", side_effect=extract) as extractor:
+            initial = self._extract(client, "stale-journey-file")
+        extractor.assert_called_once()
+        self.assertEqual(initial.status_code, 200, initial.text)
+        old = RequirementImportPreview.model_validate(initial.json())
+        old_path = f"{project}/requirement_imports/{old.import_id}"
+        intake = deepcopy(self.store[old_path]["extraction"])
+        budget_path = f"{project}/provider_journeys/{intake[journeys.BUDGET_FIELD]}"
+        original_slot = deepcopy(self.store[budget_path]["slots"][journeys.INTAKE_STAGE])
+        compare = f"/projects/{PID}/requirement-imports/{old.import_id}/compare"
+        root = f"/projects/{PID}/requirement-imports"
+
+        def lose_commit_reply(callback):
+            def run(transaction):
+                _run_transaction(callback)(transaction)
+                raise RuntimeError("Lost comparison reply")
+
+            return run
+
+        with (
+            patch.dict(os.environ, {"TCG_APPROVAL_SCENARIOS_ENABLED": "false"}),
+            patch.object(service, "suggest_matches", side_effect=AssertionError("Compare must not spend model requests")) as matcher,
+        ):
+            self.assertEqual(client.post(compare).content, initial.content)
+            self.store[old_path]["extraction"].pop(journeys.BUDGET_FIELD)
+            missing = client.post(compare)
+            self.assertEqual((missing.status_code, missing.json()["detail"]["code"]), (409, journeys.UNAVAILABLE))
+            missing = client.post(f"{root}/{old.import_id}/apply", json=choices(old).model_dump(mode="json"))
+            self.assertEqual((missing.status_code, missing.json()["detail"]["code"]), (409, journeys.UNAVAILABLE))
+            self.store[old_path]["extraction"] = deepcopy(intake)
+            self.store[project]["current_revision"] = 8
+            self.assertEqual(client.post(f"{root}/{old.import_id}/apply", json=choices(old).model_dump(mode="json")).status_code, 409)
+            before = deepcopy(self.store)
+            with patch.object(journeys, "advance_comparison", side_effect=RuntimeError("Failure after staging both preview writes")):
+                with self.assertRaisesRegex(RuntimeError, "Failure after staging"):
+                    client.post(compare)
+            self.assertEqual(self.store, before)
+            with patch.object(service, "transactional", side_effect=lose_commit_reply):
+                with self.assertRaisesRegex(RuntimeError, "Lost comparison reply"):
+                    client.post(compare)
+            recovered = client.post(compare)
+            self.assertEqual(recovered.status_code, 200, recovered.text)
+            first = RequirementImportPreview.model_validate(recovered.json())
+            self.assertEqual(client.post(compare).content, recovered.content)
+            self.assertEqual([row["import_id"] for row in client.get(root).json()], [first.import_id])
+            self.assertEqual(client.delete(f"{root}/{old.import_id}").status_code, 409)
+            self.assertEqual(self.store[old_path]["extraction"], intake)
+            self.assertEqual((first.base_project_revision, first.candidates, first.warnings), (8, old.candidates, old.warnings))
+
+            self.store[project]["current_revision"] = 9
+            self.assertEqual(client.post(compare).content, recovered.content)
+            repeated = client.post(f"{root}/{first.import_id}/compare")
+            self.assertEqual(repeated.status_code, 200, repeated.text)
+            latest = RequirementImportPreview.model_validate(repeated.json())
+            self.assertEqual([row["import_id"] for row in client.get(root).json()], [latest.import_id])
+            self.assertEqual(client.post(compare).status_code, 409)
+            self.assertEqual(client.post(f"{root}/{first.import_id}/compare").content, repeated.content)
+        matcher.assert_not_called()
+
+        other = AuthUser(sub="other", name="Other")
+        with self.assertRaises(HTTPException) as denied:
+            service.recompare_import(PID, latest.import_id, other)
+        self.assertEqual(denied.exception.status_code, 404)
+        self.assertEqual(self.store[budget_path]["slots"], {journeys.INTAKE_STAGE: original_slot})
+        self.assertEqual(self.store[budget_path]["requests_reserved"], 16)
+        self.assertEqual(len(self._rows("billing_consumption")), 1)
+        self.assertEqual(len(self._rows("usage_events")), 1)
+        self.assertNotIn(journeys.COMPARISON_FIELD, latest.model_dump(mode="json"))
+
+        applied = self.repo.apply(PID, latest.import_id, ACTOR, choices(latest), "recovered-apply")
+        applied_id = applied.stage_state["requirements"].current_snapshot_id
+        self.assertEqual(self.store[f"{project}/snapshots/{applied_id}"][journeys.BUDGET_FIELD], intake[journeys.BUDGET_FIELD])
+        scope = RequirementReviewsInput(
+            base_project_revision=applied.current_revision,
+            idempotency_key="recovered-scope",
+            reviews=[
+                {"requirement_uid": row["requirement_uid"], "review_status": "Approved"}
+                for row in applied.current_snapshots["requirements"].payload["requirements"]
+            ],
+        )
+        options = ContinuationOptions(settings_fingerprint="a" * 64, max_provider_requests=7, deadline_seconds=240)
+        self.repo.review(PID, ACTOR, scope, "recovered-scope", continuation=options)
+        run_id = self.review_receipt(scope)["continuation_run_id"]
+        claim = continuation_service.claim_stage(self.client, project_id=PID, run_id=run_id)
+        self.assertIsNotNone(claim)
+        continuation_service.mark_dispatched(self.client, claim, provider_requests=7)
+        self.assertEqual(self.store[budget_path]["requests_reserved"], 23)
+        self.assertEqual(self.store[budget_path]["slots"][journeys.INTAKE_STAGE], original_slot)
+        self.assertEqual(client.post(f"{root}/{first.import_id}/compare").status_code, 409)
+
+    def test_enrolled_connector_compare_checks_changed_baseline_and_exact_lineage(self):
+        self.enable_extraction_admission()
+        client, billing, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+
+        def extract(**_kwargs):
+            _model_reservation.get()()
+            return workflow
+
+        with (
+            patch.object(integrations_jira, "enforce_billing_access", billing),
+            patch.object(integrations_jira, "import_requirements_from_jira", side_effect=extract),
+        ):
+            initial = client.post(
+                "/integrations/jira/import",
+                headers={"X-Request-ID": "stale-journey-jira"},
+                json={"project_id": PID, "base_project_revision": 7, "import_mode": "review", "epic_key": "QA-13"},
+            )
+        self.assertEqual(initial.status_code, 200, initial.text)
+        old = RequirementImportPreview.model_validate(initial.json())
+        root = f"/projects/{PID}/requirement-imports"
+        text = "ZIP checksum 1734."
+        self.store[f"{project}/snapshots/new-baseline"] = snapshot([requirement(9, text)], "new-baseline", 8)
+        self.store[project]["stage_state"]["requirements"]["current_snapshot_id"] = "new-baseline"
+        self.store[project]["current_revision"] = 8
+        build_comparison = service._compare_saved
+
+        def save_while_comparing(*args, **kwargs):
+            result = build_comparison(*args, **kwargs)
+            self.store[project]["current_revision"] = 9
+            return result
+
+        with patch.object(service, "suggest_matches", side_effect=AssertionError("Compare must not run semantic matching")) as matcher:
+            with patch.object(service, "_compare_saved", side_effect=save_while_comparing):
+                stale = client.post(f"{root}/{old.import_id}/compare")
+                self.assertEqual((stale.status_code, stale.json()["detail"]["code"]), (409, "stale_import"))
+            self.assertEqual(self.repo.read(PID, old.import_id, ACTOR)["status"], "pending")
+            self.assertFalse(any(row.import_id.startswith("compare_") for row in self.repo.list_pending(PID, ACTOR)))
+            compared = client.post(f"{root}/{old.import_id}/compare")
+        matcher.assert_not_called()
+        self.assertEqual(compared.status_code, 200, compared.text)
+        current = RequirementImportPreview.model_validate(compared.json())
+        self.assertEqual([row.text for row in current.current_requirements], [text])
+        self.assertEqual([row.requirement for row in current.candidates], [row.requirement for row in old.candidates])
+        self.assertTrue(all(row.classification == "needs_decision" for row in current.candidates))
+        self.assertIn("Compared saved evidence without another model request. Review unmatched requirements manually.", current.warnings)
+        path = f"{project}/requirement_imports/{current.import_id}"
+        binding = self.store[path].pop(journeys.COMPARISON_FIELD)
+        before = deepcopy(self.store)
+        self.assertEqual(
+            client.post(f"{root}/{current.import_id}/apply", json=choices(current).model_dump(mode="json")).json()["detail"]["code"], journeys.UNAVAILABLE
+        )
+        self.assertEqual(client.post(f"{root}/{old.import_id}/compare").json()["detail"]["code"], journeys.UNAVAILABLE)
+        self.assertEqual(self.store, before)
+
+        self.store[path][journeys.COMPARISON_FIELD] = {**binding, "intake_import_id": "different-intake"}
+        self.assertEqual(
+            client.post(f"{root}/{current.import_id}/apply", json=choices(current).model_dump(mode="json")).json()["detail"]["code"], journeys.UNAVAILABLE
+        )
+        self.store[path][journeys.COMPARISON_FIELD] = binding
+        for row in (self.store[path]["candidates"][0]["requirement"], self.store[path]["current_requirements"][0]):
+            original = row["text"]
+            row["text"] = "Fabricated source text"
+            refused = client.post(f"{root}/{current.import_id}/apply", json=choices(current).model_dump(mode="json"))
+            self.assertEqual((refused.status_code, refused.json()["detail"]["code"]), (409, journeys.UNAVAILABLE))
+            row["text"] = original
+        self.assertEqual(client.delete(f"{root}/{current.import_id}").status_code, 204)
+        self.assertEqual(client.post(f"{root}/{current.import_id}/compare").status_code, 409)
+        self.assertEqual(client.post(f"{root}/{old.import_id}/compare").status_code, 409)
+        self.assertEqual(len(self._rows("billing_consumption")), 1)
+
+    def test_demo_refinement_blocks_stale_publication_and_requires_exact_interruption_release(self):
+        self.enable_extraction_admission()
+        client, _, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+        data = {"feedback": "Clarify requirement", "existing_requirements": "[]"}
+        status_path = f"/projects/{PID}/requirement-imports/extraction-status"
+
+        def supersede(*_args, **_kwargs):
+            _model_reservation.get()()
+            self.store[project]["current_revision"] += 1
+            return workflow
+
+        with patch.object(requirement_routes, "refine_requirements", side_effect=supersede) as refine:
+            stale = self._extract(client, "superseded-refinement", data=data)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        refine.assert_called_once()
+        self.assertEqual(self._rows("billing_consumption"), [])
+        [preview] = self.repo.list_pending(PID, ACTOR)
+        self.assertEqual(preview.import_id, self.p.import_id)
+        status = client.get(status_path).json()
+        attempt = status["attempt"]
+        self.assertTrue(status["blocked"])
+        self.assertEqual((attempt["operation"], attempt["state"], attempt["reason"]), ("requirements.refine", "interrupted", "provider_outcome_unconfirmed"))
+        release = f"/projects/{PID}/requirement-imports/extraction-attempts/{attempt['operation_id']}/release"
+        self.assertEqual(client.post(release, json={"fence": attempt["fence"] + 1}).status_code, 409)
+        app.dependency_overrides[get_current_user] = lambda: AuthUser(sub="other", name="Other")
+        self.assertEqual(client.get(status_path).status_code, 403)
+        self.assertEqual(client.post(release, json={"fence": attempt["fence"]}).status_code, 403)
+        app.dependency_overrides[get_current_user] = lambda: ACTOR
+        self.assertEqual(client.post(release, json={"fence": attempt["fence"]}).json(), {"released": True})
+        self.assertFalse(client.get(status_path).json()["blocked"])
+        record = self.store[f"{project}/project_draft_attempts/{attempt['operation_id']}"]
+        self.assertEqual((record["state"], record["reason"]), ("cancelled", "provider_outcome_acknowledged"))
+        with patch.object(requirement_routes, "refine_requirements", return_value=workflow) as no_replay:
+            current = {**data, "base_project_revision": "8"}
+            self.assertEqual(self._extract(client, "superseded-refinement", data=current).status_code, 409)
+        no_replay.assert_not_called()
+        with patch.object(requirement_routes, "extract_requirements") as different_operation:
+            rejected = self._extract(client, "superseded-refinement", data={"base_project_revision": "8"})
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["detail"]["code"], "project_draft_request_mismatch")
+        different_operation.assert_not_called()
+
     def test_feedback_refinement_recovers_pending_preview_and_rejects_cancelled_or_changed_request(self):
         client, billing, workflow = self.extraction_client()
         data = {"feedback": "Add clearer acceptance criteria", "existing_requirements": "[]"}
@@ -748,6 +1485,160 @@ class ImportPersistenceTests(unittest.TestCase):
         self.assertEqual(len(self._rows("usage_events")), 2)
         self.assertEqual(len(self._rows("billing_consumption")), 2)
         self.assertEqual(self.store[f"qa_projects/{PID}"]["current_revision"], 7)
+
+    def test_demo_connectors_fence_exact_dispatch_and_link_origin_to_the_intake_budget(self):
+        self.enable_extraction_admission()
+        client, billing, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+        cases = (
+            ("jira", integrations_jira, "/integrations/jira/import", {"epic_key": "QA-16"}),
+            ("azure_devops", integrations_azure_devops, "/integrations/azure-devops/import", {"project": "QA", "work_item_id": 16}),
+        )
+        original_stage = publication.stage_extraction
+
+        def lose_commit_reply(*args, **kwargs):
+            original_stage(*args, **kwargs)
+            raise RuntimeError("Synthetic lost preview transaction reply")
+
+        for index, (provider, router, path, selector) in enumerate(cases):
+            with self.subTest(provider=provider):
+                _, other_router, other_path, other_selector = cases[1 - index]
+                revision = self.store[project]["current_revision"]
+                options = {"project_id": PID, "base_project_revision": revision, "import_mode": "review"}
+                key = f"bounded-{provider}"
+                headers = {"X-Request-ID": key}
+                body = {**options, **selector}
+                ready, allow_publish = Event(), Event()
+                requests = []
+                clock = datetime.now(timezone.utc)
+                result = {**workflow, "requirements": [row.model_copy(update={"source_system": provider}) for row in workflow["requirements"]]}
+
+                def extract(**_kwargs):
+                    nonlocal clock
+                    # Several authorized connector reads can finish after the ordinary first lease.
+                    clock += timedelta(seconds=65)
+                    requests.append(_model_reservation.get()())
+                    ready.set()
+                    self.assertTrue(allow_publish.wait(5))
+                    return result
+
+                def match(*_args):
+                    requests.append(_model_reservation.get()())
+                    return {}, False
+
+                with (
+                    patch.object(admission, "_utcnow", side_effect=lambda: clock),
+                    patch.object(router, "enforce_billing_access", billing),
+                    patch.object(other_router, "enforce_billing_access", billing),
+                    patch.object(router, f"import_requirements_from_{provider}", side_effect=extract) as extractor,
+                    patch.object(service, "suggest_matches", side_effect=match) as matcher,
+                    patch.object(publication, "stage_extraction", side_effect=lose_commit_reply),
+                    ThreadPoolExecutor(max_workers=1) as pool,
+                ):
+                    in_flight = pool.submit(client.post, path, headers=headers, json=body)
+                    try:
+                        self.assertTrue(ready.wait(5))
+                        status = client.get(f"/projects/{PID}/requirement-imports/extraction-status").json()
+                        self.assertEqual((status["attempt"]["operation"], status["attempt"]["state"]), (f"requirements.import.{provider}", "running"))
+                        duplicate = client.post(path, headers=headers, json=body)
+                        self.assertEqual(duplicate.status_code, 409)
+                        self.assertEqual(duplicate.json()["detail"]["code"], "project_draft_busy")
+                        cross_operation = client.post(other_path, headers=headers, json={**options, **other_selector})
+                        self.assertEqual(cross_operation.status_code, 409)
+                        self.assertEqual(cross_operation.json()["detail"]["code"], "project_draft_request_mismatch")
+                    finally:
+                        allow_publish.set()
+                    saved = in_flight.result(timeout=5)
+                    self.assertEqual(saved.status_code, 200, saved.text)
+                    self.assertEqual(client.post(path, headers=headers, json=body).json(), saved.json())
+                    changed = client.post(path, headers=headers, json={**body, "include_children": False})
+                    self.assertEqual(changed.status_code, 409)
+                extractor.assert_called_once()
+                matcher.assert_called_once()
+                self.assertEqual(len(requests), 2)
+                self.assertTrue(all(0 < timeout <= 25 for timeout in requests))
+                preview = RequirementImportPreview.model_validate(saved.json())
+                self.assertEqual({row.requirement.source_system for row in preview.candidates}, {provider})
+                raw = self.repo.read(PID, preview.import_id, ACTOR)
+                budget_path = f"{project}/provider_journeys/{raw['extraction'][journeys.BUDGET_FIELD]}"
+                budget = self.store[budget_path]
+                self.assertEqual((budget["schema_version"], budget["request_limit"], budget["requests_reserved"]), (2, 79, 16))
+                self.assertEqual(budget["intake_operation"], f"requirements.import.{provider}")
+                self.assertEqual(budget["slots"][journeys.INTAKE_STAGE]["result_id"], preview.import_id)
+                decisions = choices(preview).model_copy(update={"idempotency_key": f"apply-{provider}"})
+                origin = budget.pop("intake_operation")
+                with self.assertRaises(HTTPException) as missing_origin:
+                    self.repo.apply(PID, preview.import_id, ACTOR, decisions, key)
+                self.assertEqual(missing_origin.exception.detail["code"], journeys.UNAVAILABLE)
+                self.store[budget_path]["intake_operation"] = origin
+                applied = self.repo.apply(PID, preview.import_id, ACTOR, decisions, key)
+                self.assertEqual(self.store[budget_path]["requirements_snapshot_id"], applied.stage_state["requirements"].current_snapshot_id)
+                self.assertEqual(len(self._rows("billing_consumption")), index + 1)
+                self.assertEqual(len(self._rows("usage_events")), index + 1)
+
+    def test_connector_partial_source_warnings_survive_preview_and_recompare(self):
+        warnings = [
+            source_extraction_warning("Jira QA-2", {"requirements": []}),
+            source_extraction_warning("Jira QA-3", {"requirements": [requirement(9)], "workflow_diagnostics": {"used_fallback": True}}),
+        ]
+        incoming = RequirementsWorkflowResponse(
+            source_name="3 Jira issues",
+            raw_text=requirement(9).text,
+            requirements=[requirement(9)],
+            workflow_diagnostics={"status": "partial", "warnings": ["Provider exception text"]},
+        )
+        saved = service.stage_extraction(
+            self.repo,
+            PID,
+            ACTOR,
+            7,
+            incoming,
+            "requirements.import.jira",
+            "partial-connector",
+            {"fingerprint": "partial"},
+            lambda _transaction: None,
+            source_warnings=warnings,
+        )
+        self.assertNotIn("Provider exception text", saved["warnings"])
+        for warning in warnings:
+            self.assertIn(warning, saved["warnings"])
+        self.store[f"qa_projects/{PID}"]["current_revision"] += 1
+        recomparison = service.recompare_import(PID, "partial-connector", ACTOR)
+        self.assertNotIn("Provider exception text", recomparison.warnings)
+        for warning in warnings:
+            self.assertIn(warning, recomparison.warnings)
+
+    def test_demo_connector_stale_result_retains_unknown_usage_and_exact_owner_release(self):
+        self.enable_extraction_admission()
+        client, billing, workflow = self.extraction_client()
+        project = f"qa_projects/{PID}"
+        url = "/integrations/azure-devops/import"
+        body = {"project_id": PID, "base_project_revision": 7, "import_mode": "review", "project": "QA", "work_item_id": 16}
+        headers = {"X-Request-ID": "interrupted-ado"}
+
+        def supersede(**_kwargs):
+            _model_reservation.get()()
+            self.store[project]["current_revision"] += 1
+            return workflow
+
+        with (
+            patch.object(integrations_azure_devops, "enforce_billing_access", billing),
+            patch.object(integrations_azure_devops, "import_requirements_from_azure_devops", side_effect=supersede) as extractor,
+        ):
+            stale = client.post(url, headers=headers, json=body)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        extractor.assert_called_once()
+        self.assertEqual(self._rows("billing_consumption"), [])
+        status_path = f"/projects/{PID}/requirement-imports/extraction-status"
+        attempt = client.get(status_path).json()["attempt"]
+        self.assertEqual((attempt["operation"], attempt["state"]), ("requirements.import.azure_devops", "interrupted"))
+        release = f"/projects/{PID}/requirement-imports/extraction-attempts/{attempt['operation_id']}/release"
+        self.assertEqual(client.post(release, json={"fence": attempt["fence"]}).json(), {"released": True})
+        self.assertIsNone(client.get(status_path).json()["attempt"])
+        [budget] = [row for key, row in self.store.items() if key.startswith(f"{project}/provider_journeys/")]
+        self.assertFalse(budget["preview_saved"])
+        self.assertEqual(budget["requests_reserved"], 16)
+        self.assertIsNone(budget["requirements_snapshot_id"])
 
     def test_connector_imports_leave_no_success_writes_on_stale_revision_or_preview_failure(self):
         client, billing, workflow = self.extraction_client()

@@ -7,6 +7,9 @@ from .requirements import ReviewResult
 from .test_cases import TestCase
 
 
+EXPORT_REPORT_ID_HEADER = "X-Export-Report-ID"
+
+
 class JiraExportInput(BaseModel):
     project_key: str
     issue_type: str
@@ -27,6 +30,27 @@ class ExportTestCasesInput(BaseModel):
     project_id: Optional[str] = None
     base_project_revision: Optional[int] = Field(default=None, ge=0)
     source_snapshot_id: Optional[str] = None
+    delivery_intent: Literal["reviewed_design"] | None = None
+
+
+class DesignDeliveryEvidence(BaseModel):
+    schema_version: Literal[1] = 1
+    delivery_kind: Literal["reviewed_design"] = "reviewed_design"
+    legacy_approved: bool
+    suite_snapshot_id: str
+    source_freshness: Literal["current"] = "current"
+    design_status: Literal["complete"] = "complete"
+    scenario_decision: Literal["approved"] = "approved"
+    scenario_snapshot_id: str
+    scenario_review_id: str
+    human_acceptance: Literal["approved", "unavailable"]
+    declared_setup: Literal["blocked", "not_assessed", "unknown"]
+    required_requirement_ids: list[str]
+    deferred_requirement_ids: list[str]
+    excluded_requirement_ids: list[str]
+    active_case_count: int = Field(ge=0)
+    deprecated_case_count: int = Field(ge=0)
+    target_readiness: Literal["unknown"] = "unknown"
 
 
 class ExportAuditMetadata(BaseModel):
@@ -56,6 +80,7 @@ class ExportAuditMetadata(BaseModel):
     execution_run_ids: List[str] = Field(default_factory=list)
     execution_runs: List[dict[str, Any]] = Field(default_factory=list)
     case_status_semantics: str = "Case Ready is a lifecycle value, not suite quality approval or execution readiness. Preview is not execution."
+    design_delivery: DesignDeliveryEvidence | None = None
 
 
 class ExportTestCasesDocument(BaseModel):
@@ -65,10 +90,51 @@ class ExportTestCasesDocument(BaseModel):
     audit_metadata: ExportAuditMetadata
 
 
+FileReportFormat = Literal["json", "csv", "excel"]
+FileReportDeliveryKind = Literal["reviewed_design", "approved", "draft", "unknown"]
+
+
+class SavedFileReportCaseVersion(BaseModel):
+    case_id: str
+    case_version_id: str
+    case_version_number: int
+
+
+class SavedFileReportEvidence(BaseModel):
+    source_snapshot_ids: dict[str, str]
+    suite_snapshot_id: str | None
+    exported_at: datetime
+    design_delivery: DesignDeliveryEvidence | None
+    human_review_status: Literal["approved", "changes_requested", "unavailable"]
+    machine_review_status: Literal["approved", "failed", "unavailable"]
+    draft_override_reason: str | None
+    execution_status: str
+    execution_run_ids: list[str]
+    requirement_ids: list[str]
+    case_versions: list[SavedFileReportCaseVersion]
+
+
+class SavedFileReport(BaseModel):
+    project_id: str
+    report_id: str
+    format: FileReportFormat
+    created_at: datetime
+    project_revision: int = Field(strict=True, ge=0)
+    legacy_approved: bool | None
+    delivery_kind: FileReportDeliveryKind
+    historical: bool
+    stale: bool
+    evidence: SavedFileReportEvidence | None
+
+
 __all__ = [
     "JiraExportInput",
     "JiraExportResponse",
     "ExportTestCasesInput",
+    "DesignDeliveryEvidence",
     "ExportAuditMetadata",
     "ExportTestCasesDocument",
+    "SavedFileReport",
+    "SavedFileReportEvidence",
+    "SavedFileReportCaseVersion",
 ]
