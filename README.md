@@ -333,6 +333,22 @@ If no `GOOGLE_API_KEY` or `GEMINI_API_KEY` is configured, the script automatical
 
 ### 3.1.1) Run backend regression tests
 
+For the [shared offline checks](docs/codebase/TESTING.md#shared-offline-verification),
+use Python 3.14 in `.venv` and Node 26. Install the matching browser once with
+`npx playwright install chromium` in `frontend/` after `npm ci`. From the repository
+root, inspect the checkout and run the checks relevant to your changes.
+
+```bash
+.venv/bin/python scripts/verify.py doctor
+.venv/bin/python scripts/verify.py plan --base origin/main
+.venv/bin/python scripts/verify.py ci backend
+.venv/bin/python scripts/verify.py ci frontend
+```
+
+The two CI commands use the same profiles as GitHub Actions. They supply
+synthetic settings and manage their own Vite servers. No local API or
+`.env` is required.
+
 The current backend suite is written with `unittest` and does not require `pytest`:
 
 - Critical gate: `python scripts/run_backend_p1.py`

@@ -76,3 +76,6 @@ npm-debug.log*
 /.playwright-mcp
 /.execution_artifacts/
 /client_submission/
+
+# Local and CI verification reports
+/verification-results/

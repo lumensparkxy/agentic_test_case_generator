@@ -8,7 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "../../..");
 
-dotenv.config({ path: path.join(repoRoot, ".env") });
+if (process.env.TCG_OFFLINE !== "1") dotenv.config({ path: path.join(repoRoot, ".env") });
 
 export const STORAGE_AUTH_TOKEN = "tcg.auth.token";
 export const STORAGE_AUTH_USER = "tcg.auth.user";

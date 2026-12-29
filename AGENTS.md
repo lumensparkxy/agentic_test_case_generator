@@ -61,6 +61,10 @@ enforcement applies. Required CI checks remain:
 
 ## Local validation and setup
 
+- From the repository root, use `.venv/bin/python scripts/verify.py doctor` to
+  inspect prerequisites and `.venv/bin/python scripts/verify.py plan` for
+  change-based advice. Both are read-only. The [shared offline commands](docs/codebase/TESTING.md#shared-offline-verification)
+  reproduce the protected checks and manage isolated browser sessions.
 - Select checks by changed behavior using [Testing Patterns](docs/codebase/TESTING.md).
   Documentation needs diff/link/command checks; backend work needs affected tests;
   UI work needs build and affected browser checks; contracts and shared changes

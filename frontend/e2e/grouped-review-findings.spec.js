@@ -156,7 +156,7 @@ async function setup(page, { stale = false } = {}) {
 	return { ...api, errors, writes, evidenceReads };
 }
 
-test.describe("Grouped saved review findings", () => {
+test.describe("Grouped saved review findings", { tag: "@workspace-only" }, () => {
 	test.skip(process.env.E2E_PROJECT_WORKSPACES_V2 !== "true", "Requires the opt-in Review workspace");
 
 	test("opens exact findings from each Review section and retains the previous test reader", async ({ page }, testInfo) => {

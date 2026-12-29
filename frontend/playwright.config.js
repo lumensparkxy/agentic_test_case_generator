@@ -15,6 +15,12 @@ export default defineConfig({
 	use: {
 		baseURL,
 		headless: true,
+		// Mocked routes can still intercept provider requests, but Chromium
+		// must not resolve external hosts during an offline verification run.
+		launchOptions:
+			process.env.TCG_OFFLINE === "1"
+				? { args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"] }
+				: {},
 		trace: "on-first-retry",
 		screenshot: "only-on-failure",
 		video: "retain-on-failure",

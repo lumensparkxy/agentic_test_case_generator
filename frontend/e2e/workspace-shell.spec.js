@@ -131,7 +131,7 @@ async function expectHistoricalCase(page, lookups) {
 	expect(lookups).toEqual(Array(lookups.length).fill({ snapshot_id: historicalSuite, case_id: historicalCase.id }));
 }
 
-test.describe("Opt-in project workspaces", () => {
+test.describe("Opt-in project workspaces", { tag: "@workspace-only" }, () => {
 	test.skip(!v2, "Requires VITE_PROJECT_WORKSPACES_V2=true on the frontend");
 
 	test("collapses the app menu while preserving the selected artifact and keyboard navigation", async ({ page }, testInfo) => {
