@@ -760,6 +760,30 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		expect([...second.writes, ...third.writes, ...first.errors, ...second.errors, ...third.errors]).toEqual([]);
 	});
 
+	test("saving a recovered shared draft keeps a newer draft out of the resolved tab", async ({ page, context }) => {
+		const first = await fixture(page, { existing: true });
+		await page.goto(`${root}/inputs`);
+		await page.getByRole("textbox", { name: "Application link", exact: true }).fill(target);
+		await notesInput(page).fill(notes);
+		const other = await context.newPage();
+		const second = await fixture(other, { existing: true, failInitialContextSave: false });
+		await other.goto(`${root}/inputs`);
+		await expect(notesInput(other)).toHaveValue(notes);
+		const newer = "Newer checkout instructions.";
+		await notesInput(page).fill(newer);
+		await button(other, "Analyze Context").click();
+		await expect(heading(other, "Saved context evidence")).toBeVisible();
+		await other.reload();
+		await expect(notesInput(other)).toHaveValue(notes);
+		await expect(other.getByText("Context draft from an earlier snapshot")).toHaveCount(0);
+		first.setProject(second.getProject());
+		await page.reload();
+		await page.getByText("Context draft from an earlier snapshot", { exact: true }).click();
+		await expect(page.getByText(newer, { exact: true })).toBeVisible();
+		expect(second.writes).toEqual(["POST /requirements/enrich"]);
+		expect([...first.writes, ...first.errors, ...second.errors]).toEqual([]);
+	});
+
 	test("earlier context and testing intent drafts are visible for comparison and isolated by account", async ({ page }) => {
 		const { getProject, setProject, writes, errors } = await fixture(page, { existing: true });
 		const project = getProject();
