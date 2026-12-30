@@ -48,6 +48,7 @@ export default function ScenarioReviewTable({
 	const { statusFilter, flagFilters, revision: draftRevision } = recovery.value;
 	const setStatusFilter = (statusFilter) => recovery.setValue((old) => ({ ...old, statusFilter }));
 	const setFlagFilters = (flagFilters) => recovery.setValue((old) => ({ ...old, flagFilters }));
+	const [attemptedDrafts, setAttemptedDrafts] = useState(null);
 	const dirty = Object.keys(drafts).length > 0;
 	const conflict = dirty && draftRevision !== revision;
 	const disabled =
@@ -90,7 +91,11 @@ export default function ScenarioReviewTable({
 			},
 		}));
 	};
+	// A whole-plan error shares this hook, but only the same attempted row edits can be retried.
+	const retryable = dirty && !disabled && attemptedDrafts === drafts && review.status === "error";
 	const save = async () => {
+		if (!dirty || disabled) return;
+		setAttemptedDrafts(drafts);
 		const response = await review.submit({ scenarioReviews: Object.values(drafts) });
 		if (response) setDrafts({});
 	};
@@ -140,10 +145,10 @@ export default function ScenarioReviewTable({
 					</Button>
 				) : null}
 			</div>
-			{conflict || ["error", "conflict", "refresh_error"].includes(review.status) ? (
+			{conflict || retryable || ["conflict", "refresh_error"].includes(review.status) ? (
 				<Alert tone="warning" role="alert">
 					<p>{conflict ? "Project changed while you were editing. Reload and review the latest version before saving." : review.error}</p>
-					{review.status === "error" && !conflict ? (
+					{retryable ? (
 						<Button variant="secondary" onClick={() => void save()}>
 							Retry saving reviews
 						</Button>
