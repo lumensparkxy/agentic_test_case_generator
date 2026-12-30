@@ -314,6 +314,35 @@ async function compareUploadedSource(page) {
 	await expect(heading(page, "Compare incoming requirements")).toBeFocused();
 }
 
+test("changing source mode drops the old file and preserves the pasted draft", async ({ page }) => {
+	const { writes, errors } = await fixture(page, { existing: true });
+	await page.goto(`${root}/${process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "inputs" : "requirements"}`);
+	await button(page, "Import requirements").click();
+	const input = page.getByLabel("Requirements file", { exact: true });
+	const parse = button(page, "Parse Requirements");
+	const paste = page.getByRole("radio", { name: "Paste text", exact: true });
+	const upload = page.getByRole("radio", { name: "File upload", exact: true });
+	await input.setInputFiles({ name: "old.md", mimeType: "text/markdown", buffer: Buffer.from("Superseded rules") });
+	await expect(parse).toBeEnabled();
+	await paste.check();
+	await page.getByLabel("Requirements text").fill(source);
+	await upload.check();
+	await expect(input).toHaveValue("");
+	await expect(parse).toBeDisabled();
+	await paste.check();
+	await expect(page.getByLabel("Requirements text")).toHaveValue(source);
+	await upload.check();
+	expect(writes).toEqual([]);
+	const request = page.waitForRequest("**/requirements/parse");
+	await compareUploadedSource(page);
+	const body = (await request).postData();
+	expect(body).toContain(uploadName);
+	expect(body).toContain(uploadText);
+	expect(body).not.toContain("Superseded rules");
+	expect(writes).toEqual(["POST /requirements/parse"]);
+	expect(errors).toEqual([]);
+});
+
 test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only" }, () => {
 	test.skip(process.env.E2E_PROJECT_WORKSPACES_V2 !== "true", "Requires VITE_PROJECT_WORKSPACES_V2=true on the frontend");
 

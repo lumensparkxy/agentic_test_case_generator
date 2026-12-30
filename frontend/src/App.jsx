@@ -6015,6 +6015,7 @@ export default function App() {
 															value={option.value}
 															checked={requirementSourceMode === option.value}
 															onChange={() => {
+																setFile(null);
 																setRequirementSourceMode(option.value);
 																imports.setExtractionError("");
 															}}
