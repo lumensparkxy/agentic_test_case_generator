@@ -217,6 +217,8 @@ function AuthPanel({
 									role="menuitem"
 									onClick={() => {
 										setIsAccountMenuOpen(false);
+										// The menu item unmounts. Give the dialog a persistent focus target.
+										accountTriggerRef.current?.focus();
 										onOpenSettings();
 									}}
 								>
