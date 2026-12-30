@@ -1,0 +1,4 @@
+interface:
+  display_name: "User Journey Audit"
+  short_description: "Audit workflows and rank verified issues by impact"
+  default_prompt: "Use $journey-audit to explore our user journeys and prioritize the findings."

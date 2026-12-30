@@ -9,7 +9,9 @@ workflows; `backend/app/skills/` contains separate application runtime guidance.
 
 The skill name/description determines relevance; read its body only when needed
 and follow reference links only for the current operation. Use
-`repository-qa` for scoped browser checks. Full product audits and full seven-file
+`repository-qa` for scoped browser checks. For a requested journey audit, use
+[`journey-audit`](journey-audit.md) to coordinate the project agents, verify
+observations and rank findings across runs. Full product audits and full seven-file
 codebase maps require the corresponding audit/mapping request.
 
 These six skills use `agents/openai.yaml` with

@@ -144,6 +144,11 @@
         "computedHash": "179d38abc1184661ed008435cad0c88a343bb569b42554d943fadf5a4bcfc539"
       }
     },
+    "journey-audit": {
+      "source": "./.agents/skills/journey-audit",
+      "sourceType": "local",
+      "computedHash": "89a6e21dc1ea45f1db1ab63db3bb04d6233c2511cf06bfe39f68dd4c34a1424c"
+    },
     "microsoft-docs": {
       "source": "./.agents/skills/microsoft-docs",
       "sourceType": "local",

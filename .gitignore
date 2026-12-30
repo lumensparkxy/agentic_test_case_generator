@@ -24,6 +24,7 @@ ENV/
 !.agents/skills/github-issues/
 !.agents/skills/gke-basics/
 !.agents/skills/gtm-ai-gtm/
+!.agents/skills/journey-audit/
 !.agents/skills/microsoft-docs/
 !.agents/skills/repository-qa/
 !.agents/skills/review-and-refactor/
