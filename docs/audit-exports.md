@@ -33,6 +33,11 @@ Reload and re-review/regenerate the current suite rather than bypassing the
 conflict. If the saved suite pointer exists but its snapshot cannot be read,
 the export fails with 409.
 
+If a different suite arrives during the refresh after a download, Deliver
+keeps the original download receipt and asks you to open the current tests
+before exporting again. Review shows the replacement suite even when its case
+IDs match the previous version. A new report alone leaves the reader intact.
+
 Approval comes from the saved suite's stage/review and recorded completion.
 Client `approved`/`review` fields remain accepted for request compatibility but
 cannot authorize export. Failed, incomplete or unavailable review requires
