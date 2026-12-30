@@ -808,6 +808,11 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		);
 		await expect(exportDesign(page)).toBeDisabled();
 		await page.getByRole("button", { name: "Back to tests", exact: true }).click();
+		// Merely visiting Improve tests must not count as seeing the replacement.
+		await expect(page.getByRole("tab", { name: /Improve tests/ })).toHaveAttribute("aria-selected", "true");
+		await next.click();
+		await expect(exportDesign(page)).toBeDisabled();
+		await page.getByRole("link", { name: "Open Generated Test Cases before exporting again" }).click();
 		await cases.click();
 		await expect(reader).toContainText(replacement.title);
 		await expect(reader).toContainText(replacement.steps[0].expected);

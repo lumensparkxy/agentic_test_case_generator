@@ -4681,24 +4681,15 @@ export default function App() {
 		currentSuiteSnapshotId &&
 		exportResult.displayedSuiteId !== currentSuiteSnapshotId
 	);
-	useEffect(() => {
-		if (
-			suiteChangedAfterDownload &&
-			route.projectId === currentProjectId &&
-			route.destination === PROJECT_DESTINATIONS.TEST_CASES &&
-			!viewingSavedCase
-		) {
-			setExportResult((receipt) => (receipt === exportResult ? { ...receipt, displayedSuiteId: currentSuiteSnapshotId } : receipt));
-		}
-	}, [
-		suiteChangedAfterDownload,
-		currentSuiteSnapshotId,
-		currentProjectId,
-		exportResult,
-		route.projectId,
-		route.destination,
-		viewingSavedCase,
-	]);
+	const readCurrentCase = useCallback(
+		(caseId) => {
+			if (repairReviewRoute) readSelectedRepairCase(caseId);
+			if (caseId && suiteChangedAfterDownload) {
+				setExportResult((receipt) => (receipt === exportResult ? { ...receipt, displayedSuiteId: currentSuiteSnapshotId } : receipt));
+			}
+		},
+		[repairReviewRoute, readSelectedRepairCase, suiteChangedAfterDownload, currentSuiteSnapshotId, exportResult]
+	);
 	const exportGateLocked =
 		suiteChangedAfterDownload ||
 		savedSuiteSourcesStale ||
@@ -7242,7 +7233,7 @@ export default function App() {
 																					focusResultContent.current = true;
 																				}
 																	}
-																	onReadCase={repairReviewRoute ? readSelectedRepairCase : undefined}
+																	onReadCase={readCurrentCase}
 																	renderSelectedCaseRepair={(testCase, savedPath) =>
 																		repairReviewRoute &&
 																		repairSnapshotId &&

@@ -97,7 +97,7 @@ export default function ExportPanel({
 						<>
 							<p>The saved test suite changed after this download.</p>
 							<RouteLink to={backToTestsPath} navigate={navigate}>
-								Review the current tests before exporting again
+								Open Generated Test Cases before exporting again
 							</RouteLink>
 						</>
 					)}
