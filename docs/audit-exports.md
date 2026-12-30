@@ -36,9 +36,11 @@ the export fails with 409.
 Approval comes from the saved suite's stage/review and recorded completion.
 Client `approved`/`review` fields remain accepted for request compatibility but
 cannot authorize export. Failed, incomplete or unavailable review requires
-`draft_override_requested: true` and a nonempty `draft_override_reason` (422
-otherwise). Concrete partial drafts remain exportable; unfinished placeholder
-cases remain blocked. An unbound standalone/legacy draft has null artifact
+`draft_override_requested: true` and a nonempty `draft_override_reason` of at
+most 1,000 characters (422 otherwise). The browser trims surrounding whitespace
+and shows how many excess characters to remove before enabling export.
+Concrete partial drafts remain exportable. Unfinished placeholder cases
+remain blocked. An unbound standalone/legacy draft has null artifact
 identity and unavailable review/provenance, even if the client claims approval.
 
 Metadata includes server export time, project revision, snapshot ID/version,

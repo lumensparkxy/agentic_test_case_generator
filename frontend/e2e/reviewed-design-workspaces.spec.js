@@ -593,6 +593,25 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		expect(errors).toEqual([]);
 	});
 
+	test("a draft accepts exactly 1,000 characters after trimming and records the full reason", async ({ page }) => {
+		const { exportRequests, writes, errors } = await setup(page, { reassessment: true });
+		await page.goto(`${root}/deliver`);
+		await page.getByRole("checkbox", { name: "Export draft anyway", exact: true }).check();
+		const field = page.getByRole("textbox", { name: "Reason for exporting this draft", exact: true });
+		await expect(field).toHaveAccessibleDescription("Use 1,000 characters or fewer.");
+		const reason = "A".repeat(999) + "🧪";
+		await field.fill(` ${reason} `);
+		const json = page.getByRole("button", { name: "JSON API/Import ready", exact: true });
+		await expect(json).toBeEnabled();
+		const [download] = await Promise.all([page.waitForEvent("download"), json.click()]);
+		const file = JSON.parse(await readFile(await download.path(), "utf8"));
+		expect(file.audit_metadata).toMatchObject({ is_draft: true, draft_override_reason: reason });
+		expect(exportRequests[0].body.draft_override_reason).toBe(reason);
+		await expect(page.getByRole("link", { name: "Open saved report for this download", exact: true })).toBeVisible();
+		expect(writes).toEqual(["POST /export/json"]);
+		expect(errors).toEqual([]);
+	});
+
 	test("delivers a reasoned draft when the exact saved design needs reassessment", async ({ page }, testInfo) => {
 		const { errors, exportRequests, writes, testCase, reportReads } = await setup(page, { reassessment: true });
 		await page.setViewportSize({ width: 1440, height: 900 });
@@ -614,9 +633,14 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		const reasonField = page.getByRole("textbox", { name: "Reason for exporting this draft", exact: true });
 		await reasonField.fill("   ");
 		await expect(json).toBeDisabled();
+		await reasonField.fill("A".repeat(1001));
+		await expect(reasonField).toHaveAttribute("aria-invalid", "true");
+		await expect(reasonField).toHaveAccessibleDescription(/1,000 characters or fewer.*Remove 1 more character/);
+		await expect(json).toBeDisabled();
 		expect(writes).toEqual([]);
 		const reason = "Share the exact saved cases for review.";
 		await reasonField.fill(reason);
+		await expect(reasonField).toHaveAttribute("aria-invalid", "false");
 		await expect(json).toBeEnabled();
 		const downloadPromise = page.waitForEvent("download");
 		await json.press("Enter");
