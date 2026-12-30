@@ -640,6 +640,29 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		}
 	});
 
+	test("clearing the last input allows restoring saved context after reload without writing", async ({ page }) => {
+		const { getProject, setProject, writes, errors } = await fixture(page, { existing: true });
+		const project = getProject();
+		saveSnapshot(project, "context", { notes, grounded_context: { artifact_sources: [] } }, { approved: true });
+		setProject(project);
+		await page.goto(`${root}/inputs`);
+		await expect(notesInput(page)).toHaveValue(notes);
+		await notesInput(page).fill("");
+		await expect(page.getByText(/Empty context cannot be saved/)).toBeVisible();
+		await page.reload();
+		await expect(notesInput(page)).toHaveValue("");
+		await expect(page.getByText(/Empty context cannot be saved/)).toBeVisible();
+		await expect(page.getByText(/Analyze Context to save it/)).toHaveCount(0);
+		await expect(heading(page, "Saved context evidence")).toBeVisible();
+		await expect(button(page, "Analyze Context")).toHaveCount(0);
+		await button(page, "Restore saved context").click();
+		await expect(notesInput(page)).toHaveValue(notes);
+		await expect(button(page, "Analyze Context")).toBeEnabled();
+		await page.reload();
+		await expect(notesInput(page)).toHaveValue(notes);
+		expect(writes).toEqual([]);
+		expect(errors).toEqual([]);
+	});
 	test("recovers a testing intent conflict in Inputs before explicitly saving against the latest revision", async ({ page }, testInfo) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const { getProject, setProject, writes, errors } = await fixture(page, { existing: true });

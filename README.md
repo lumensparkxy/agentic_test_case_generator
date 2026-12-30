@@ -271,6 +271,9 @@ In a project's **Context** workbench, enter **Context notes** for business rules
 roles, fixtures, and assumptions. Notes can be saved on their own or alongside
 links using **Analyze Context**. Saved notes return on reload and remain part of
 the downstream context; unsaved notes remain editable after a failed analysis.
+In the Inputs workspace, clearing the last note or link leaves saved evidence
+intact. Select **Restore saved context** to discard the empty local draft,
+including after a reload.
 
 ### 3.0.1) Install the execution runtime
 
