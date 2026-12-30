@@ -529,6 +529,7 @@ Frontend stores the access token in `localStorage` for the current MVP.
 - Login button missing: verify the Firebase web variables are present in `.env` and restart the frontend dev server.
 - Requests return 401 after login: token may be expired or invalid; sign out/in again. For local JWT workflows, confirm `AUTH_TOKEN_MODE=firebase-or-backend-jwt` and `JWT_SECRET_KEY` are set.
 - `/metrics` returns 404: set `METRICS_ENABLED=true` for local diagnostics or configure the deployment perimeter/token intentionally. `/metrics` returns 401 when `METRICS_ACCESS_TOKEN` is set and the bearer token is missing or wrong.
+- For a failed Jira or Azure DevOps connection, open **Settings → Integrations**. The provider card explains missing fields or a rejected connection. Correct the details and select Connect again.
 - Azure DevOps connection fails with 401/403: verify the PAT is active, belongs to an account with access to the organization, and includes Project/team read plus Work Items read/write scopes.
 - Azure DevOps project import requires a project: use a project URL during connection or select/provide a project before searching/importing work items.
 
