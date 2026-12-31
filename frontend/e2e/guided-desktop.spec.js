@@ -115,7 +115,7 @@ test("local storage failure is visible and never claims a saved review", async (
 	await page.goto(path("use-cases"));
 	await page.getByRole("combobox", { name: "Review status for REQ-101-SCN-01", exact: true }).selectOption("approved");
 	await expect(page.getByRole("alert")).toContainText("Local recovery is unavailable");
-	await expect(page.getByText(/1 unsaved reviews/)).toBeVisible();
+	await expect(page.getByText(/1 unsaved review\b/)).toBeVisible();
 });
 
 test(

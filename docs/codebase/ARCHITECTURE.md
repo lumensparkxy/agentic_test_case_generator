@@ -210,6 +210,14 @@ affects only the current tab. Editing text updates the recovery copy, and
 the dialog identifies restored text. A successful submission clears the
 matching draft. Earlier snapshots remain available for reference only.
 
+Scenario row drafts keep the original saved status and flags alongside the
+local edit and project revision. After a revision change, the reviewer must
+compare each pending edit, including hidden rows. They can reapply an edit
+to an unchanged row, explicitly keep their version of a changed row, or
+discard that edit. Older drafts without a baseline require an explicit
+choice. Only Save reviews writes decisions. The request contains the current
+revision and selected row values, excluding local comparison metadata.
+
 Automated Use Cases quality approval remains evidence inside the immutable
 snapshot payload; generation never treats it as the durable human stage
 decision. `backend/app/services/orchestrator_service.py` considers Use Cases

@@ -676,6 +676,40 @@
 	background: var(--warning-tonal);
 }
 
+.scenario-comparisons {
+	display: grid;
+	gap: 0.75rem;
+	min-width: 0;
+	padding: 0.85rem;
+	border-radius: var(--radius-md);
+	background: var(--warning-tonal);
+	font-size: var(--font-secondary);
+	overflow-wrap: anywhere;
+}
+
+.scenario-comparisons p {
+	margin: 0 0 0.35rem;
+}
+
+.scenario-comparisons [role="group"] {
+	padding-top: 0.65rem;
+	border-top: 1px solid var(--border-color);
+}
+
+.scenario-review-row th:has(.scenario-unsaved) {
+	line-height: 1.1;
+}
+
+.scenario-unsaved {
+	display: block;
+	width: fit-content;
+	padding-inline: 4px;
+	border-radius: 4px;
+	background: var(--warning-tonal);
+	font-size: 0.75rem;
+	line-height: 1.2;
+}
+
 .approval-coverage {
 	min-width: 0;
 	overflow-wrap: anywhere;

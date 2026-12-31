@@ -1,7 +1,12 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { seedAuthenticatedSession } from "./support/auth.js";
-import { installUseCaseReviewApi, useCaseProjectFixture, USE_CASE_PROJECT_ID } from "./support/use-case-review.js";
+import {
+	applyUseCaseReviewDecision,
+	installUseCaseReviewApi,
+	useCaseProjectFixture,
+	USE_CASE_PROJECT_ID,
+} from "./support/use-case-review.js";
 const scenarioId = "REQ-101-SCN-01";
 const status = (page) => page.getByRole("combobox", { name: `Review status for ${scenarioId}`, exact: true });
 async function open(page, options = {}) {
@@ -61,7 +66,45 @@ test("retains drafts and retries the identical failed save", async ({ page }) =>
 	expect(api.requests.review[1].headers["x-request-id"]).toBe(api.requests.review[0].headers["x-request-id"]);
 });
 
-test("conflicts require reload and discard instead of silently rebasing draft decisions", async ({ page }) => {
+test("changing back to the saved status removes the local edit", async ({ page }) => {
+	const api = await open(page);
+	await status(page).selectOption("approved");
+	await expect(page.getByText("Unsaved", { exact: true })).toBeVisible();
+	await status(page).selectOption("needs_review");
+	await expect(page.getByText("Unsaved", { exact: true })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Save reviews" })).toHaveCount(0);
+	expect(api.requests.review).toHaveLength(0);
+});
+
+test("conflict reload preserves a hidden draft and compares new flags before saving", async ({ page }) => {
+	const api = await open(page, {
+		reviewScenarios: [{ status: 409, payload: { detail: { message: "Another reviewer changed the plan.", reload_required: true } } }],
+	});
+	await status(page).selectOption("approved");
+	await page.getByRole("searchbox", { name: "Search use cases" }).fill("REQ-202");
+	const save = page.getByRole("button", { name: "Save reviews" });
+	await save.click();
+	const reload = page.getByRole("button", { name: "Reload and compare" });
+	await expect(reload).toBeVisible();
+	api.setProject(
+		applyUseCaseReviewDecision(api.getProject(), {
+			decision: "review_scenarios",
+			scenario_reviews: [{ requirement_id: "REQ-101", scenario_id: scenarioId, status: "needs_review", quality_flags: ["Ambiguous"] }],
+		})
+	);
+	await reload.click();
+	const comparison = page.getByRole("group", { name: `Compare ${scenarioId}` });
+	await expect(comparison).toContainText("Ambiguous");
+	await expect(comparison.getByRole("button", { name: /Keep my edit/ })).toBeVisible();
+	await expect(save).toBeDisabled();
+	await comparison.getByRole("button", { name: /Discard edit/ }).click();
+	await page.getByRole("searchbox", { name: "Search use cases" }).clear();
+	await expect(status(page)).toHaveValue("needs_review");
+	await expect(page.getByRole("button", { name: `Quality flags for ${scenarioId}` })).toContainText("(1)");
+	expect(api.requests.review).toHaveLength(1);
+});
+
+test("conflicts allow reload and discard instead of silently rebasing draft decisions", async ({ page }) => {
 	const api = await open(page, {
 		reviewScenarios: [{ status: 409, payload: { detail: { message: "Another reviewer changed this version.", reload_required: true } } }],
 	});

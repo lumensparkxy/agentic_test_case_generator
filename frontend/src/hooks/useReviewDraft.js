@@ -63,8 +63,12 @@ export default function useReviewDraft({ identity, projectId, snapshotId, name, 
 					// A resolved tab should not adopt another tab's shared fallback on reload.
 					if (perTab) {
 						// A new tab may have loaded only the shared recovery copy.
-						if (sessionStorage.getItem(key) === null) sessionStorage.setItem(key, "null");
-						else clearMatching(sessionStorage, key, "null");
+						if (sessionStorage.getItem(key) === null) {
+							// A partial discard must also keep the other rows in this tab after reload.
+							const current = latest.current;
+							const retained = current.scope === scope && (!matches || matches(current.value)) ? retain?.(current.value) : undefined;
+							sessionStorage.setItem(key, retained === undefined ? "null" : JSON.stringify({ snapshotId, value: retained }));
+						} else clearMatching(sessionStorage, key, "null");
 					}
 					clearMatching(localStorage, key);
 					clearMatching(localStorage, `${key}:previous`);
