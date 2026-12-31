@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { seedAuthenticatedSession } from "./support/auth.js";
 import { expectNoDocumentOverflow } from "./support/layout.js";
-import { installUseCaseReviewApi, USE_CASE_PROJECT_ID, useCaseProjectFixture } from "./support/use-case-review.js";
+import { installUseCaseReviewApi, USE_CASE_PROJECT_ID, useCaseProjectFixture, useCaseSnapshotFixture } from "./support/use-case-review.js";
 
 const root = `/projects/${USE_CASE_PROJECT_ID}`;
 const rows = [
@@ -672,7 +672,7 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		await expect(
 			page.getByRole("status").filter({ hasText: /^1\/2 approved in scope · 1 open question · 0 deferred · 0 excluded · 0 rejected$/ })
 		).toHaveCount(1);
-		await expect(button(page, "Review scenarios")).toBeDisabled();
+		await expect(button(page, "Open scenario plan")).toBeDisabled();
 		await page.getByRole("button", { name: /^Review REQ-202:/ }).click();
 		await expect(
 			page.getByRole("combobox", { name: "Review status for REQ-202", exact: true }).getByRole("option", { name: "Approved", exact: true })
@@ -691,7 +691,7 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 			await expect(page.getByRole("status").filter({ hasText: `1/1 approved in scope · 0 open questions · ${disposition}` })).toHaveCount(
 				1
 			);
-			await expect(button(page, "Review scenarios")).toBeEnabled();
+			await expect(button(page, "Open scenario plan")).toBeEnabled();
 		}
 		await page.reload();
 		await expect(queue).toContainText("REQ-202 · excluded");
@@ -720,7 +720,7 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		const item = queue.getByRole("listitem").filter({ hasText: question });
 		const panel = page.getByRole("region", { name: "Shared project corrections", exact: true });
 		const scope = page.getByRole("status").filter({ hasText: /approved in scope/ });
-		const scenarios = button(page, "Review scenarios");
+		const scenarios = button(page, "Open scenario plan");
 		const review = page.getByRole("button", { name: /^Review REQ-202:/ });
 		const row = page.getByRole("row").filter({ has: review });
 		const deferred = row.getByText("Deferred · out of scope", { exact: true });
@@ -784,6 +784,126 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 			`POST ${root}/changes/accept`,
 			`PATCH ${root}/requirements/reviews`,
 		]);
+		expect(errors).toEqual([]);
+	});
+
+	test("separates scenario navigation, approval and generation and warns only about preserved tests", async ({ page }, testInfo) => {
+		const { getProject, setProject, requests, writes, errors } = await fixture(page, { existing: true });
+		const planPath = `${root}/use-cases/generate`;
+		const planPost = `POST ${planPath}`;
+		const approvalPost = `POST ${root}/use-cases/reviews`;
+		const plans = [];
+		await page.route(new RegExp(`${root}/approval-continuations(?:[?].*)?$`), (route) =>
+			route.fulfill({ json: { enabled: false, tests_enabled: false, saved_review_enabled: false, runs: [] } })
+		);
+		await page.route(`**${planPath}`, (route) => {
+			const project = getProject();
+			plans.push(route.request().postDataJSON());
+			project.current_revision++;
+			saveSnapshot(project, "use_cases", useCaseSnapshotFixture().payload);
+			Object.assign(project.current_snapshots.use_cases, {
+				project_id: project.project_id,
+				project_revision: project.current_revision,
+				operation: "use_cases.generate",
+				source_snapshot_id: project.current_snapshots.requirements.snapshot_id,
+			});
+			if (project.stage_state.test_cases) project.stage_state.test_cases.stale = true;
+			setProject(project);
+			return route.fulfill({ json: project });
+		});
+		await page.route("**/testcases/generate", (route) => {
+			const project = getProject();
+			const input = route.request().postDataJSON();
+			expect(input.base_project_revision).toBe(project.current_revision);
+			expect(input.requirements.map((row) => row.id)).toEqual(["REQ-101", "REQ-202"]);
+			expect(input.coverage_plan).toEqual(project.current_snapshots.use_cases.payload.coverage_plan);
+			const payload = {
+				coverage_plan: input.coverage_plan,
+				test_cases: [
+					{
+						id: "TC-CHECKOUT",
+						title: "Confirm express checkout",
+						linked_requirement_ids: ["REQ-101"],
+						scenario_refs: ["REQ-101-SCN-01"],
+						steps: [{ step: 1, action: "Pay with a saved card", expected: "The order is confirmed." }],
+					},
+				],
+			};
+			project.current_revision++;
+			saveSnapshot(project, "test_cases", payload);
+			setProject(project);
+			return route.fulfill({ json: payload });
+		});
+		await page.route("**/automation/execution/preview", (route) =>
+			route.fulfill({ json: { executable: [], manual: [], unsupported: [], invalid: [], warnings: [] } })
+		);
+
+		await page.goto(`${root}/review`);
+		const initialRevision = getProject().current_revision;
+		const openPlan = button(page, "Open scenario plan");
+		const steps = page.getByRole("navigation", { name: "Workflow steps", exact: true });
+		const openTests = button(steps, "Open tests");
+		const generate = button(page, "Generate scenarios");
+		const tests = button(page, "Generate tests from 2 approved requirements");
+		const reviewStatus = page.getByRole("status", { name: "Current human review status", exact: true });
+		await expect(page.getByRole("status").filter({ hasText: /^2\/2 approved in scope/ })).toBeVisible();
+		await openPlan.press("Enter");
+		await expect(page).toHaveURL(`${root}/review/scenarios`);
+		await expect(page.getByRole("heading", { level: 1, name: "Scenario plan", exact: true })).toBeVisible();
+		await expect(heading(page, "No scenarios yet")).toBeVisible();
+		await expect(generate).toBeEnabled();
+		await expect(button(page, "Next")).toHaveCount(0);
+		await expect(openTests).toHaveAccessibleDescription("Opens Tests without generating anything.");
+		await page.screenshot({ path: testInfo.outputPath("empty-scenario-plan.png"), fullPage: true });
+		await openTests.press("Enter");
+		await expect(page).toHaveURL(`${root}/review/tests`);
+		await expect(page.getByRole("region", { name: "Test Cases readiness" })).toContainText("0 concrete test cases");
+		await page.goBack();
+		await button(steps, "Back to scope").press("Enter");
+		await expect(page).toHaveURL(`${root}/review`);
+		await openPlan.press("Enter");
+		await expect(generate).toBeEnabled();
+		expect(writes).toEqual([]);
+
+		await generate.press("Enter");
+		const outcome = page.getByRole("status").filter({ hasText: "4 scenarios are ready for human review." });
+		await expect(outcome).toHaveText("4 scenarios are ready for human review.");
+		await expect(reviewStatus).toHaveText("Awaiting human review");
+		await expect(page.getByRole("combobox", { name: /^Review status for REQ-/ })).toHaveCount(4);
+		expect(plans).toEqual([{ base_project_revision: initialRevision }]);
+		const firstPlan = getProject().current_snapshots.use_cases;
+		await openTests.press("Enter");
+		await expect(page.getByRole("region", { name: "Test Cases readiness" })).toContainText("Awaiting Use Cases review");
+		await expect(tests).toHaveCount(0);
+		await page.goBack();
+		await button(page, "Approve all").press("Enter");
+		const confirm = button(page.getByRole("dialog"), "Approve Use Cases");
+		await expect(confirm).toBeEnabled();
+		expect(writes).toEqual([planPost]);
+		await confirm.press("Enter");
+		await expect(reviewStatus).toHaveText("Human approved");
+		expect(requests.review[0].payload).toMatchObject({
+			snapshot_id: firstPlan.snapshot_id,
+			base_project_revision: firstPlan.project_revision,
+			decision: "approve",
+		});
+		await openTests.press("Enter");
+		await expect(page.getByText("Approved plan · 4 scenarios", { exact: true })).toBeVisible();
+		await expect(tests).toBeEnabled();
+		expect(writes).toEqual([planPost, approvalPost]);
+		await Promise.all([page.waitForResponse("**/automation/execution/preview", { timeout: 10000 }), tests.press("Enter")]);
+		const saved = getProject();
+		expect(saved.stage_state.test_cases.stale).toBe(false);
+
+		await page.goto(`${root}/use-cases`);
+		await expect(reviewStatus).toHaveText("Human approved");
+		await button(page, "Regenerate scenarios").press("Enter");
+		await expect(outcome).toHaveText("4 scenarios are ready for human review. Existing test cases were preserved and marked stale.");
+		await expect(reviewStatus).toHaveText("Awaiting human review");
+		expect(getProject().current_snapshots.test_cases).toEqual(saved.current_snapshots.test_cases);
+		expect(getProject().stage_state.test_cases.stale).toBe(true);
+		expect(plans).toEqual([{ base_project_revision: initialRevision }, { base_project_revision: saved.current_revision }]);
+		expect(writes).toEqual([planPost, approvalPost, "POST /testcases/generate", "POST /automation/execution/preview", planPost]);
 		expect(errors).toEqual([]);
 	});
 

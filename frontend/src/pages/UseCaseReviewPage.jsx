@@ -40,7 +40,9 @@ export default function UseCaseReviewPage({
 	const [refreshDialogScope, setRefreshDialogScope] = useState(undefined);
 	const refreshScopeButton = useRef(null);
 	const refreshScope = `${identity}:${projectId}:${project?.current_revision}`;
-	const generation = useUseCaseGeneration({ project, identity, request, onGenerated, scopedRefresh });
+	const scenarioPlan = Boolean(scopePath);
+	const planName = scenarioPlan ? "scenarios" : "Use Cases";
+	const generation = useUseCaseGeneration({ scenarioPlan, project, identity, request, onGenerated, scopedRefresh });
 	const snapshot = project?.current_snapshots?.use_cases || null;
 	const stageState = project?.stage_state?.use_cases || null;
 	const review = useUseCaseReview({
@@ -98,7 +100,7 @@ export default function UseCaseReviewPage({
 			tabIndex={-1}
 		>
 			<ProjectPageHeader
-				title="Use Cases"
+				title={scenarioPlan ? "Scenario plan" : "Use Cases"}
 				compact
 				titleId="use-case-review-title"
 				project={project}
@@ -131,7 +133,7 @@ export default function UseCaseReviewPage({
 									onClick={() => void generation.generate()}
 									disabled={!generationAllowed || generationBusy}
 								>
-									{generation.isBusy ? "Generating Use Cases…" : "Regenerate Use Cases"}
+									{generation.isBusy ? `Generating ${planName}…` : `Regenerate ${planName}`}
 								</Button>
 							)}
 							{matchingHumanDecision !== "approve" && (
@@ -193,7 +195,9 @@ export default function UseCaseReviewPage({
 				</p>
 			)}
 			{requirementsReady && generationDisabled ? (
-				<p>Use Cases generation is unavailable while generation access is locked or another workflow is busy.</p>
+				<p>
+					{scenarioPlan ? "Scenario" : "Use Cases"} generation is unavailable while generation access is locked or another workflow is busy.
+				</p>
 			) : null}
 			{generation.status === "error" ? (
 				<div role="alert">
@@ -224,27 +228,26 @@ export default function UseCaseReviewPage({
 				</fieldset>
 			) : (
 				<section className="use-case-no-snapshot" aria-labelledby="use-case-no-snapshot-title">
-					<span className="use-case-section-kicker">Prerequisite</span>
-					<h2 id="use-case-no-snapshot-title">No Use Cases snapshot</h2>
+					<h2 id="use-case-no-snapshot-title">{scenarioPlan ? "No scenarios yet" : "No Use Cases snapshot"}</h2>
 					<p>
 						{requirementsReady
-							? "Generate Use Cases from the approved requirements, then review the scenarios before updating test cases."
+							? "Generate scenarios from the approved requirements, then review and approve the plan before generating tests."
 							: requirementsSnapshot
-								? "Review and approve the current project requirements before generating a Use Cases artifact."
-								: "Add and approve project requirements before generating a Use Cases artifact."}
+								? "Review and approve the current project requirements before generating scenarios."
+								: "Add and approve requirements before generating scenarios."}
 					</p>
 					<div className="use-case-no-snapshot-actions">
 						{requirementsReady ? (
 							<Button onClick={() => void generation.generate()} disabled={!generationAllowed || generation.isBusy}>
-								{generation.isBusy ? "Generating Use Cases…" : "Generate Use Cases"}
+								{generation.isBusy ? `Generating ${planName}…` : `Generate ${planName}`}
 							</Button>
 						) : (
 							<RouteLink
 								className="route-primary-link"
-								to={buildProjectPath(projectId, PROJECT_DESTINATIONS.REQUIREMENTS)}
+								to={scopePath || buildProjectPath(projectId, PROJECT_DESTINATIONS.REQUIREMENTS)}
 								navigate={navigate}
 							>
-								Open Requirements
+								{scenarioPlan ? "Review scope" : "Open Requirements"}
 							</RouteLink>
 						)}
 						<RouteLink className="route-secondary-link" to={buildProjectPath(projectId)} navigate={navigate}>
@@ -277,12 +280,23 @@ export default function UseCaseReviewPage({
 				/>
 			</div>
 			<nav className="panel-nav" aria-label="Workflow steps">
-				<Button variant="secondary" onClick={onBack} title="Back to Context">
-					Back
+				<Button variant="secondary" onClick={onBack} title={scenarioPlan ? "Back to scope" : "Back to Context"}>
+					{scenarioPlan ? "Back to scope" : "Back"}
 				</Button>
-				<Button onClick={onNext} title="Next to Test Cases">
-					Next
-				</Button>
+				{scenarioPlan ? (
+					<div className="scenario-tests-navigation">
+						<span className="helper-text" id="scenario-tests-note">
+							Opens Tests without generating anything.
+						</span>
+						<Button variant="secondary" onClick={onNext} aria-describedby="scenario-tests-note">
+							Open tests
+						</Button>
+					</div>
+				) : (
+					<Button onClick={onNext} title="Next to Test Cases">
+						Next
+					</Button>
+				)}
 			</nav>
 		</main>
 	);

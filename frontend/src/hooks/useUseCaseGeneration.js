@@ -4,7 +4,7 @@ import { createRequestId } from "../services/apiClient";
 
 const idle = { status: "idle", message: "", committedRevision: null };
 
-export default function useUseCaseGeneration({ project, identity, request, onGenerated, scopedRefresh }) {
+export default function useUseCaseGeneration({ scenarioPlan, project, identity, request, onGenerated, scopedRefresh }) {
 	const revision = project?.current_revision;
 	const projectId = project?.project_id;
 	const scope = `${identity}:${projectId}:${revision}`;
@@ -42,9 +42,13 @@ export default function useUseCaseGeneration({ project, identity, request, onGen
 		const current = () => mounted.current && scopeRef.current === operation.scope && active.current === operation;
 		setOutcome({
 			status: "pending",
-			message: refreshRequirementIds
-				? "Refreshing selected Use Cases and reviewing the combined plan. Your current artifacts remain available."
-				: "Generating Use Cases from the approved requirements. Your current artifacts remain available.",
+			message: scenarioPlan
+				? refreshRequirementIds
+					? "Refreshing selected scenarios…"
+					: "Generating scenarios from approved requirements…"
+				: refreshRequirementIds
+					? "Refreshing selected Use Cases and reviewing the combined plan. Your current artifacts remain available."
+					: "Generating Use Cases from the approved requirements. Your current artifacts remain available.",
 		});
 		try {
 			const path = API_CONTRACT_ENDPOINTS.projectUseCasesGenerate.path.replace("{project_id}", encodeURIComponent(projectId));
@@ -85,14 +89,22 @@ export default function useUseCaseGeneration({ project, identity, request, onGen
 			}
 			const snapshot = data.current_snapshots.use_cases;
 			const refresh = snapshot.metadata?.use_case_refresh;
+			const count = (snapshot.payload?.coverage_plan || []).reduce((total, group) => total + (group.scenarios?.length || 0), 0);
+			const ready = scenarioPlan
+				? `${count} ${count === 1 ? "scenario is" : "scenarios are"} ready for human review.`
+				: "New Use Cases are ready for human review.";
+			const staleTests = data.current_snapshots.test_cases?.payload?.test_cases?.length && data.stage_state?.test_cases?.stale;
+			const savedTests = staleTests ? " Existing test cases were preserved and marked stale." : "";
 			const reviewed = data.stage_state?.use_cases?.metadata?.latest_human_review?.snapshot_id === snapshot.snapshot_id;
 			setOutcome({
 				status: "success",
 				message: reviewed
-					? "The saved Use Cases and human review were recovered."
+					? scenarioPlan
+						? "The saved scenario plan and review were recovered."
+						: "The saved Use Cases and human review were recovered."
 					: refresh
-						? `New Use Cases are ready for human review. ${refresh.refreshed_requirement_ids.length} groups refreshed, ${refresh.retained_requirement_ids.length} kept, and ${refresh.removed_requirement_ids.length} removed.`
-						: "New Use Cases are ready for human review. Existing test cases were preserved and marked stale.",
+						? `${ready} ${refresh.refreshed_requirement_ids.length} groups refreshed, ${refresh.retained_requirement_ids.length} kept, and ${refresh.removed_requirement_ids.length} removed.${savedTests}`
+						: ready + savedTests,
 				committedRevision: data.current_revision,
 				projectId,
 				identity,
