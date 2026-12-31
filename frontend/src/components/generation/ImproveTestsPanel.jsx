@@ -302,7 +302,7 @@ export default function ImproveTestsPanel({
 				onOpenCitation={onOpenCitation}
 				returnCitation={returnCitation}
 				onCitationReturnHandled={onCitationReturnHandled}
-				onViewCase={trustedRepairOnly && !savedSuiteStale ? onViewCase : undefined}
+				onViewCase={grouped && savedAssessment && !savedSuiteStale ? onViewCase : undefined}
 			/>
 			{reviewOnly && <p>{canReviewSavedSuite ? "Use Review saved suite to check these cases." : assessment.reason}</p>}
 			<ExecutionSetupSummary assessment={assessment} projectId={projectId} prerequisiteSnapshotId={prerequisiteSnapshotId} />
