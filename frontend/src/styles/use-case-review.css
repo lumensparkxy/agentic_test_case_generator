@@ -676,6 +676,21 @@
 	background: var(--warning-tonal);
 }
 
+.approval-coverage {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-size: var(--font-secondary);
+}
+
+.approval-coverage summary {
+	cursor: pointer;
+	font-weight: 600;
+}
+
+.approval-coverage details p {
+	margin-top: 0.5rem;
+}
+
 .use-case-review-alert.error {
 	border-color: #f7b4b4;
 	background: var(--danger-tonal);

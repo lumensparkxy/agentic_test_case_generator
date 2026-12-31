@@ -390,6 +390,12 @@ for (const width of [390, 1488]) {
 			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 			const results = await new AxeBuilder({ page }).include(".use-case-review-workbench").analyze();
 			expect(results.violations).toEqual([]);
+			await page.getByRole("button", { name: "Approve all", exact: true }).click();
+			const warning = page.getByRole("dialog").getByRole("region", { name: "Coverage needs review" });
+			await expect(warning).toContainText("REQ-101-SCN-01");
+			await expect(warning).toContainText("Specify the observable booking result");
+			await expect(page.getByRole("button", { name: "Approve Use Cases", exact: true })).toBeEnabled();
+			expect(api.requests.review).toHaveLength(0);
 		}
 	);
 }
