@@ -89,10 +89,10 @@ export default function JiraConnectionSettings({
 						onClick={() => refreshJiraConnectionStatus(currentUser)}
 						disabled={authActionDisabled || isJiraConnectionLoading}
 					>
-						{isJiraConnectionLoading ? "⏳ Refreshing status..." : "Refresh Status"}
+						{isJiraConnectionLoading ? "Refreshing JIRA status…" : "Refresh JIRA status"}
 					</Button>
 					<Button className="secondary" onClick={deleteStoredJiraConnection} disabled={authActionDisabled || isDeletingJiraConnection}>
-						{isDeletingJiraConnection ? "⏳ Disconnecting..." : "Disconnect"}
+						{isDeletingJiraConnection ? "Disconnecting JIRA…" : "Disconnect JIRA"}
 					</Button>
 				</div>
 			)}

@@ -52,6 +52,7 @@ for (const [width, height] of [
 		await expect(url).toBeVisible();
 		const expectFit = async () => {
 			expect(await panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+			if (width <= 390) expect(await panel.evaluate((node) => node.clientHeight)).toBeGreaterThan(height * 0.6);
 		};
 		await expectFit();
 		await visible(close);

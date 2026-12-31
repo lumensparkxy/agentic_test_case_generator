@@ -95,14 +95,14 @@ export default function AzureDevOpsConnectionSettings({
 						onClick={() => refreshAzureDevOpsConnectionStatus(currentUser)}
 						disabled={authActionDisabled || isAzureDevOpsConnectionLoading}
 					>
-						{isAzureDevOpsConnectionLoading ? "⏳ Refreshing status..." : "Refresh Status"}
+						{isAzureDevOpsConnectionLoading ? "Refreshing Azure DevOps status…" : "Refresh Azure DevOps status"}
 					</Button>
 					<Button
 						className="secondary"
 						onClick={deleteStoredAzureDevOpsConnection}
 						disabled={authActionDisabled || isDeletingAzureDevOpsConnection}
 					>
-						{isDeletingAzureDevOpsConnection ? "⏳ Disconnecting..." : "Disconnect"}
+						{isDeletingAzureDevOpsConnection ? "Disconnecting Azure DevOps…" : "Disconnect Azure DevOps"}
 					</Button>
 				</div>
 			)}
