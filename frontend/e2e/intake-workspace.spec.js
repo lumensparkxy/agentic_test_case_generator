@@ -314,6 +314,35 @@ async function compareUploadedSource(page) {
 	await expect(heading(page, "Compare incoming requirements")).toBeFocused();
 }
 
+test("changing source mode drops the old file and preserves the pasted draft", async ({ page }) => {
+	const { writes, errors } = await fixture(page, { existing: true });
+	await page.goto(`${root}/${process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "inputs" : "requirements"}`);
+	await button(page, "Import requirements").click();
+	const input = page.getByLabel("Requirements file", { exact: true });
+	const parse = button(page, "Parse Requirements");
+	const paste = page.getByRole("radio", { name: "Paste text", exact: true });
+	const upload = page.getByRole("radio", { name: "File upload", exact: true });
+	await input.setInputFiles({ name: "old.md", mimeType: "text/markdown", buffer: Buffer.from("Superseded rules") });
+	await expect(parse).toBeEnabled();
+	await paste.check();
+	await page.getByLabel("Requirements text").fill(source);
+	await upload.check();
+	await expect(input).toHaveValue("");
+	await expect(parse).toBeDisabled();
+	await paste.check();
+	await expect(page.getByLabel("Requirements text")).toHaveValue(source);
+	await upload.check();
+	expect(writes).toEqual([]);
+	const request = page.waitForRequest("**/requirements/parse");
+	await compareUploadedSource(page);
+	const body = (await request).postData();
+	expect(body).toContain(uploadName);
+	expect(body).toContain(uploadText);
+	expect(body).not.toContain("Superseded rules");
+	expect(writes).toEqual(["POST /requirements/parse"]);
+	expect(errors).toEqual([]);
+});
+
 test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only" }, () => {
 	test.skip(process.env.E2E_PROJECT_WORKSPACES_V2 !== "true", "Requires VITE_PROJECT_WORKSPACES_V2=true on the frontend");
 
@@ -751,6 +780,60 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		expect(other.writes).toEqual([]);
 		expect(other.errors).toEqual([]);
 		expect(errors).toEqual([]);
+	});
+
+	test("saving context preserves a different draft in another tab and the shared recovery copy", async ({ page, context }) => {
+		const other = await context.newPage();
+		const first = await fixture(page, { existing: true, failInitialContextSave: false });
+		const second = await fixture(other, { existing: true });
+		const otherNotes = "Require supervisor approval before checkout.";
+		await Promise.all([page.goto(`${root}/inputs`), other.goto(`${root}/inputs`)]);
+		await expect(notesInput(other)).toHaveValue("");
+		await page.getByRole("textbox", { name: "Application link", exact: true }).fill(target);
+		await notesInput(page).fill(notes);
+		await notesInput(other).fill(otherNotes);
+		await button(page, "Analyze Context").click();
+		await expect(heading(page, "Saved context evidence")).toBeVisible();
+		second.setProject(first.getProject());
+		await expect(notesInput(other)).toHaveValue(otherNotes);
+		await Promise.all([page.reload(), other.reload()]);
+		await expect(notesInput(page)).toHaveValue(notes);
+		await expect(page.getByText("Context draft from an earlier snapshot")).toHaveCount(0);
+		const reopened = await context.newPage();
+		const third = await fixture(reopened, { existing: true });
+		third.setProject(first.getProject());
+		await reopened.goto(`${root}/inputs`);
+		for (const tab of [other, reopened]) {
+			await expect(notesInput(tab)).toHaveValue(notes);
+			await tab.getByText("Context draft from an earlier snapshot", { exact: true }).click();
+			await expect(tab.getByText(otherNotes, { exact: true })).toBeVisible();
+		}
+		expect(first.writes).toEqual(["POST /requirements/enrich"]);
+		expect([...second.writes, ...third.writes, ...first.errors, ...second.errors, ...third.errors]).toEqual([]);
+	});
+
+	test("saving a recovered shared draft keeps a newer draft out of the resolved tab", async ({ page, context }) => {
+		const first = await fixture(page, { existing: true });
+		await page.goto(`${root}/inputs`);
+		await page.getByRole("textbox", { name: "Application link", exact: true }).fill(target);
+		await notesInput(page).fill(notes);
+		const other = await context.newPage();
+		const second = await fixture(other, { existing: true, failInitialContextSave: false });
+		await other.goto(`${root}/inputs`);
+		await expect(notesInput(other)).toHaveValue(notes);
+		const newer = "Newer checkout instructions.";
+		await notesInput(page).fill(newer);
+		await button(other, "Analyze Context").click();
+		await expect(heading(other, "Saved context evidence")).toBeVisible();
+		await other.reload();
+		await expect(notesInput(other)).toHaveValue(notes);
+		await expect(other.getByText("Context draft from an earlier snapshot")).toHaveCount(0);
+		first.setProject(second.getProject());
+		await page.reload();
+		await page.getByText("Context draft from an earlier snapshot", { exact: true }).click();
+		await expect(page.getByText(newer, { exact: true })).toBeVisible();
+		expect(second.writes).toEqual(["POST /requirements/enrich"]);
+		expect([...first.writes, ...first.errors, ...second.errors]).toEqual([]);
 	});
 
 	test("earlier context and testing intent drafts are visible for comparison and isolated by account", async ({ page }) => {
