@@ -176,7 +176,11 @@ passing test.
 ### Expanded-context model comparison
 
 Issue #360 compares Flash and Argon on five synthetic fixtures with three
-paired repeats. Its trial arms use explicit limits. Use the repository virtual environment with the Google
+paired repeats. This historical comparison pins its model IDs and limits
+independently of the app default. [Google deprecated Argon](https://aistudio.google.com/docs/changelog#12-15-2026)
+and may route its requests to Carbon. Check the returned model version before
+interpreting new results or relying on the old cost estimates.
+Use the repository virtual environment with the Google
 Gen AI SDK version recorded in the report. The long-output trial uses SDK
 continuation on non-streaming Argon case-writing calls.
 
@@ -196,7 +200,8 @@ evidence IDs, provider finish reasons, continuation requests and token usage.
 An output ceiling is not evidence that the model used it.
 
 The review command sends only anonymized synthetic artifacts and the answer
-key to a fixed Gemini 3.7 Flash reviewer. The command checks the delivered
+key to the app's default model, currently Gemini Helium. Rebuilding a summary
+uses the reviewer recorded in the saved reviews. The command checks the delivered
 schema and links, verifies cited step references, and compares source accuracy,
 readability, contextual evidence, traceability and unsupported assumptions.
 Run and artifact hashes bind the scored outputs. Model-based scoring is
@@ -205,7 +210,7 @@ reviews as unscored and retain partial or absent deliveries in the report.
 
 ### Conflict-only Argon pilot
 
-The app defaults to Gemini 3.8 Flash and selects up to 256,000 characters of
+The app defaults to Gemini Helium and selects up to 256,000 characters of
 additional context for Use Cases and Test Cases. Substantive assessment accepts
 up to 512,000 bytes of review input and reports larger packages as unreviewed.
 

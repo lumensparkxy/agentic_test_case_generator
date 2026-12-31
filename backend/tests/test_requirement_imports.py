@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.agents.adk_runtime import _model_reservation
+from app.config import DEFAULT_MODEL_NAME
 from app.models import AuthUser, Requirement, RequirementsWorkflowResponse
 from app.contracts.billing import BillingAccount, BillingUserProfile
 from app.contracts.guidance import GuidanceManifest
@@ -1070,7 +1071,7 @@ class ImportPersistenceTests(unittest.TestCase):
 
         inputs = manifest_from_payload(self.store[project])
         stale_guidance = GuidanceManifest(
-            manifest_id="stale", stage="requirements", model="gemini-3.8-flash", project_inputs=inputs.model_copy(update={"revision": inputs.revision + 1})
+            manifest_id="stale", stage="requirements", model=DEFAULT_MODEL_NAME, project_inputs=inputs.model_copy(update={"revision": inputs.revision + 1})
         )
         with (
             patch("app.services.guidance_dependency.prepare_run", return_value=stale_guidance),
