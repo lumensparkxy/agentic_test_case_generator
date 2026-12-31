@@ -307,6 +307,11 @@
 }
 
 @media (max-width: 520px) {
+	.settings-integration-card .jira-connection-actions {
+		flex-direction: column;
+		gap: 0.5rem;
+	}
+
 	.contextual-task-controls,
 	.contextual-task-dialog-actions {
 		align-items: stretch;
