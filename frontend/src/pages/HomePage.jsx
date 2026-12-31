@@ -33,6 +33,7 @@ export default function HomePage({
 }) {
 	const [query, setQuery] = useState("");
 	const projects = normalizeWorkspaceList(summary?.projects);
+	const firstProject = summary && !projects.length && !summary.continue_working;
 	const normalizedQuery = query.trim();
 	const filtered = useMemo(
 		() => ({
@@ -60,11 +61,11 @@ export default function HomePage({
 				<div>
 					<span className="workspace-eyebrow">Your QA workspace</span>
 					<h1 id="workspace-home-title">Home</h1>
-					<p>Pick up the right task, review active work, or start something new.</p>
+					{!firstProject && <p>Pick up the right task, review active work, or start something new.</p>}
 				</div>
 				<div className="workspace-header-actions">
 					<WorkspaceSearch value={query} onChange={setQuery} />
-					{onCreateProject ? (
+					{onCreateProject && !firstProject ? (
 						<Button type="button" className="workspace-create-button" onClick={onCreateProject}>
 							<FolderPlus aria-hidden="true" size={17} />
 							Create project
@@ -76,14 +77,14 @@ export default function HomePage({
 			{error ? <WorkspaceErrorState message={error} onRetry={onRetry} /> : null}
 			{isLoading && !summary ? (
 				<WorkspaceLoadingState />
-			) : projects.length === 0 && summary ? (
+			) : firstProject ? (
 				<section className="workspace-first-run" aria-labelledby="workspace-first-run-title">
 					<span className="workspace-first-run-icon">
 						<Sparkles aria-hidden="true" size={24} />
 					</span>
 					<div>
 						<h2 id="workspace-first-run-title">Create your first QA project</h2>
-						<p>Bring requirements into one place, ground them with product context, and build reviewable test coverage.</p>
+						<p>Start with a user story and its acceptance criteria. For example, a customer gets a receipt after checkout.</p>
 					</div>
 					{onCreateProject ? (
 						<Button type="button" onClick={onCreateProject}>

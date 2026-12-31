@@ -1,6 +1,6 @@
 import { Input, Button } from "../components/ui/controls";
 import { FolderPlus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { PROJECT_DESTINATIONS, buildProjectPath } from "../app/workflowRoutes";
 import { WorkspaceProjectsSection } from "../components/workspace/HomeWorkspaceSections";
@@ -30,6 +30,10 @@ export default function ProjectsPage({
 		[normalizedProjects, query]
 	);
 	const createBusy = isCreatingProject || isSubmitting;
+	const nameInput = useRef(null);
+	useLayoutEffect(() => {
+		if (createError && !createBusy) nameInput.current?.focus();
+	}, [createError, createBusy]);
 
 	const handleCreateProject = async (event) => {
 		event.preventDefault();
@@ -108,6 +112,7 @@ export default function ProjectsPage({
 					<label htmlFor="new-workspace-project-name">Project name</label>
 					<div className="workspace-create-controls">
 						<Input
+							ref={nameInput}
 							id="new-workspace-project-name"
 							type="text"
 							value={projectName}

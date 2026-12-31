@@ -274,10 +274,11 @@ test.describe("Authenticated Home workspace", () => {
 			const heading = page.getByRole("heading", { name: /^Home$/i });
 			const createProjectCta = page
 				.getByRole("button", { name: /^Create project$/i })
-				.or(page.getByRole("link", { name: /^Create project$/i }))
-				.first();
+				.or(page.getByRole("link", { name: /^Create project$/i }));
 			await expect(heading).toBeVisible({ timeout: 30_000 });
 			await expect(page.getByRole("heading", { name: /^Create your first QA project$/i })).toBeVisible();
+			await expect(createProjectCta).toHaveCount(1);
+			await expect(page.getByText(/user story and its acceptance criteria/)).toBeVisible();
 			await expect(createProjectCta).toBeVisible();
 			await expectWithinInitialViewport(heading, viewport.height);
 			await expectWithinInitialViewport(createProjectCta, viewport.height);
@@ -347,6 +348,8 @@ test.describe("Authenticated Home workspace", () => {
 			await expect(page).toHaveURL(/\/$/);
 			await expect(page.getByRole("heading", { name: /^Home$/i })).toBeVisible({ timeout: 30_000 });
 			const continueRegion = homeRegion(page, "Continue working");
+			await expect(page.getByRole("button", { name: "Create project", exact: true })).toBeEnabled();
+			await expect(page.getByRole("heading", { name: "Create your first QA project" })).toHaveCount(0);
 			await expect(continueRegion).toContainText(REVIEW_PROJECT.name);
 			await expect(continueRegion).toContainText("3");
 			await expect(continueRegion).toContainText(REVIEW_ITEM.reason);
@@ -850,6 +853,8 @@ test.describe("Authenticated Projects experience", () => {
 		await expect(page).toHaveURL(/\/projects\/?$/);
 		await expect(page.getByRole("alert")).toContainText("A project with this name already exists.");
 		await expect(nameInput).toHaveValue(duplicateName);
+		await expect(nameInput).toBeFocused();
+		await expect(nameInput).toHaveAccessibleDescription("A project with this name already exists.");
 		await expect.poll(() => page.evaluate((key) => window.localStorage.getItem(key), STORAGE_CURRENT_PROJECT_ID)).toBeNull();
 	});
 });

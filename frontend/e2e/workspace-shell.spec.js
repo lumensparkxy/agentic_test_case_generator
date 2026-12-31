@@ -3,7 +3,13 @@ import { expect, test } from "@playwright/test";
 import { seedAuthenticatedSession } from "./support/auth.js";
 import { expectNoDocumentOverflow } from "./support/layout.js";
 import { USE_CASE_PROJECT_ID, useCaseOrchestratorFixture, useCaseProjectFixture } from "./support/use-case-review.js";
-import { installWorkspaceApi, workspaceProjectFixture, workspaceSummaryFixture } from "./support/workspace.js";
+import {
+	installWorkspaceApi,
+	projectDetailFixture,
+	STORAGE_CURRENT_PROJECT_ID,
+	workspaceProjectFixture,
+	workspaceSummaryFixture,
+} from "./support/workspace.js";
 
 const v2 = process.env.E2E_PROJECT_WORKSPACES_V2 === "true";
 const projectRoot = `/projects/${USE_CASE_PROJECT_ID}`;
@@ -133,6 +139,80 @@ async function expectHistoricalCase(page, lookups) {
 
 test.describe("Opt-in project workspaces", { tag: "@workspace-only" }, () => {
 	test.skip(!v2, "Requires VITE_PROJECT_WORKSPACES_V2=true on the frontend");
+
+	for (const method of ["pointer", "keyboard"]) {
+		test(`creates the first project after correcting a duplicate name by ${method}`, async ({ page }, testInfo) => {
+			const duplicate = "Checkout";
+			const message = "A project with this name already exists.";
+			const project = projectDetailFixture(
+				workspaceProjectFixture({ project_id: USE_CASE_PROJECT_ID, name: "Checkout receipts", project_revision: 0 })
+			);
+			const { requests } = await installWorkspaceApi(page, {
+				summary: workspaceSummaryFixture(),
+				createErrorsByName: { [duplicate]: { status: 422, detail: message } },
+				createProject: project,
+			});
+			await page.route(`**${projectRoot}/quality-findings`, (route) => route.fulfill({ json: { project_revision: 0, findings: [] } }));
+			await page.route(`**${projectRoot}/requirement-imports/extraction-status`, (route) =>
+				route.fulfill({ json: { enabled: false, blocked: false, attempt: null } })
+			);
+			await seedAuthenticatedSession(page);
+			await page.goto("/");
+			const activate = (control) => (method === "keyboard" ? control.press("Enter") : control.click());
+			const storedId = () => page.evaluate((key) => window.localStorage.getItem(key), STORAGE_CURRENT_PROJECT_ID);
+			const create = page.getByRole("button", { name: "Create project", exact: true });
+			const firstRun = page.getByRole("region", { name: "Create your first QA project" });
+			await expect(firstRun).toContainText(/acceptance criteria/i);
+			await expect(create).toHaveCount(1);
+			await activate(create);
+			await expect(page).toHaveURL("/projects");
+
+			const form = page.getByRole("form", { name: "Create project" });
+			const input = form.getByRole("textbox", { name: "Project name" });
+			const submit = () => (method === "keyboard" ? input.press("Enter") : form.getByRole("button", { name: "Create project" }).click());
+			await input.fill(duplicate);
+			await submit();
+			await expect(form.getByRole("alert")).toHaveText(message);
+			await expect(input).toBeFocused();
+			await expect(input).toHaveValue(duplicate);
+			await expect(input).toHaveAttribute("aria-invalid", "true");
+			await expect(input).toHaveAccessibleDescription(message);
+			await expect(page).toHaveURL("/projects");
+			expect(await storedId()).toBeNull();
+			expect(requests.projectCreate.map(({ payload }) => payload)).toEqual([{ name: duplicate }]);
+
+			await input.fill(project.name);
+			await expect(form.getByRole("alert")).toHaveCount(0);
+			await expect(input).not.toHaveAttribute("aria-invalid", "true");
+			await submit();
+			await expect(page).toHaveURL(projectPath("inputs"));
+			await expect(workspace(page, "Inputs")).toHaveAttribute("aria-current", "location");
+			await expect(section(page, "Sources")).toHaveAttribute("aria-current", "page");
+			const identity = page.getByText(`${project.name} · Revision 0`, { exact: true });
+			await expect(identity).toBeVisible();
+			await expect.poll(storedId).toBe(project.project_id);
+			for (const [title, label] of [
+				["Upload Requirements", "Required"],
+				["Context Inputs", "Optional"],
+				["Testing intent", "Optional"],
+			]) {
+				const panel = page.locator("section").filter({ has: heading(page, title) });
+				await expect(panel.locator(":scope > .panel-description").getByText(label, { exact: true })).toBeVisible();
+			}
+			await expect(page.getByRole("radio", { name: "Paste text" })).toBeVisible();
+			if (method === "keyboard") await page.screenshot({ path: testInfo.outputPath("first-project-inputs.png"), fullPage: true });
+
+			await page.goto("/");
+			const resume = page.getByRole("region", { name: "Continue working" });
+			await expect(resume).toContainText(project.name);
+			await expect(firstRun).toHaveCount(0);
+			await expect(create).toBeVisible();
+			await activate(resume.getByRole("link"));
+			await expect(identity).toBeVisible();
+			await expect(workspace(page, "Inputs")).toHaveAttribute("href", projectPath("inputs"));
+			expect(requests.projectCreate.map(({ payload }) => payload)).toEqual([{ name: duplicate }, { name: project.name }]);
+		});
+	}
 
 	test("Deliver and Browser tests expose a single application banner with distinct navigation landmarks", async ({ page }) => {
 		const { writes, errors } = await setup(page);

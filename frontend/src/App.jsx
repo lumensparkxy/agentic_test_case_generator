@@ -6040,8 +6040,14 @@ export default function App() {
 										<section className="panel requirement-workspace" id="requirement-import-setup" hidden={!requirementSetupOpen}>
 											<h2 className="panel-title">Upload Requirements</h2>
 											<p className="panel-description">
-												Import requirements, compare them with the current project, and apply reviewed changes. Existing requirements remain
-												until you apply an update.
+												{inputsSources && !requirements.length ? (
+													<>
+														<strong>Required</strong> · Choose a source below. Paste a user story or upload a file, then compare and apply
+														the requirements to review scope.
+													</>
+												) : (
+													"Import requirements, compare them with the current project, and apply reviewed changes. Existing requirements remain until you apply an update."
+												)}
 											</p>
 											{imports.extractionError && !requirementExtraction.managed && (
 												<Alert tone="danger" role="alert">
