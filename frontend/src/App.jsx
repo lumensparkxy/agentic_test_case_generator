@@ -5824,7 +5824,7 @@ export default function App() {
 								contextRefreshRequired={contextRefreshRequired}
 								onReloadLatest={() => reloadLatestUseCases(currentProject.project_id)}
 								onBack={PROJECT_WORKSPACES_V2 ? openScope : goPrev}
-								onNext={goNext}
+								onNext={PROJECT_WORKSPACES_V2 ? () => navigate(testsPath) : goNext}
 							/>
 						) : (
 							<main
@@ -5916,7 +5916,11 @@ export default function App() {
 													onClick={canOpenScopedRefresh ? openScopedRefresh : () => navigate(scenariosPath)}
 													disabled={!hasApprovedGenerationScope(currentProject) && !scenarioRefresh.attempt && !scenarioRefresh.pending}
 												>
-													{canOpenScopedRefresh ? "Review refresh scope" : "Review scenarios"}
+													{canOpenScopedRefresh
+														? "Review refresh scope"
+														: currentScenarioSnapshotId
+															? "Review scenarios"
+															: "Open scenario plan"}
 												</Button>
 											)
 										) : route.destination === "test-cases" && !savedCaseLink ? (
@@ -7057,12 +7061,24 @@ export default function App() {
 																	: "Analyze Impact for Changed Items"}
 														</Button>
 													) : (
-														<Button
-															onClick={() => generateTestCases(false)}
-															disabled={!canGenerateFromApprovedRequirements || isGenerating || testCaseActionDisabled}
-														>
-															{isGenerating ? "⏳ Generating..." : `Generate from ${approvedRequirementCount || 0} Approved`}
-														</Button>
+														<>
+															{PROJECT_WORKSPACES_V2 && useCasesHumanApproved && !useCasesStageState.stale && (
+																<span className="helper-text">
+																	Approved plan · {savedArtifactCounts.scenarios}{" "}
+																	{savedArtifactCounts.scenarios === 1 ? "scenario" : "scenarios"}
+																</span>
+															)}
+															<Button
+																onClick={() => generateTestCases(false)}
+																disabled={!canGenerateFromApprovedRequirements || isGenerating || testCaseActionDisabled}
+															>
+																{isGenerating
+																	? "⏳ Generating..."
+																	: PROJECT_WORKSPACES_V2
+																		? `Generate tests from ${approvedRequirementCount} approved ${approvedRequirementCount === 1 ? "requirement" : "requirements"}`
+																		: `Generate from ${approvedRequirementCount || 0} Approved`}
+															</Button>
+														</>
 													)}
 												</div>
 											) : null}

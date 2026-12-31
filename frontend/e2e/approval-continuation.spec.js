@@ -733,7 +733,7 @@ test.describe("Recoverable approval continuation", () => {
 			.getByRole("link", { name: "Scenarios", exact: true });
 		await scenarioSection.press("Enter");
 		await expect(page).toHaveURL(`${root}/review/scenarios`);
-		await expect(page.getByRole("button", { name: "Regenerate Use Cases", exact: true })).toBeDisabled();
+		await expect(page.getByRole("button", { name: "Regenerate scenarios", exact: true })).toBeDisabled();
 		await expect(page.locator("#main-content")).toBeFocused();
 
 		await workspace(page, "Review").press("Enter");
