@@ -76,6 +76,19 @@ export default function useReviewDraft({ identity, projectId, snapshotId, name, 
 			latest.current = { scope, value: next };
 			setEdited({ scope, value: next, stale: retain && stale?.snapshotId !== snapshotId ? stale : null, error });
 		},
-		discardStale: () => write(value, true),
+		discardStale: () => {
+			if (!stale || !key) return;
+			try {
+				// A different tab may have replaced either shared record since this comparison opened.
+				const selected = JSON.stringify(stale);
+				if (perTab && sessionStorage.getItem(key) === selected) sessionStorage.setItem(key, "null");
+				for (const storageKey of [key, `${key}:previous`]) {
+					if (localStorage.getItem(storageKey) === selected) localStorage.removeItem(storageKey);
+				}
+				setEdited({ scope, value, stale: null, error: current?.error || "" });
+			} catch {
+				setEdited({ scope, value, stale, error: "Could not discard the earlier draft. Local recovery is unavailable." });
+			}
+		},
 	};
 }
