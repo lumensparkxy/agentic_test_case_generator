@@ -157,6 +157,8 @@ class ExportEndpointTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text[:300] if format != "excel" else response.status_code)
                 metadata = append.call_args.kwargs["payload"]["audit_metadata"]
                 self.assertTrue(metadata["is_draft"])
+                self.assertEqual(response.headers["X-Export-Delivery-Kind"], "draft")
+                self.assertEqual(response.headers["X-Export-Source-Revision"], str(metadata["project_revision"]))
                 self.assertEqual(metadata["machine_review_status"], "failed")
                 self.assertEqual(metadata["human_review_status"], "unavailable")
                 self.assertFalse(metadata["suite_complete"])
@@ -288,6 +290,8 @@ class ExportEndpointTests(unittest.TestCase):
         response, append, get = self.export(payload=payload)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertNotIn("X-Export-Report-ID", response.headers)
+        self.assertNotIn("X-Export-Source-Revision", response.headers)
+        self.assertEqual(response.headers["X-Export-Delivery-Kind"], "draft")
         metadata = response.json()["audit_metadata"]
         self.assertIsNone(metadata["snapshot_id"])
         self.assertIsNone(metadata["suite_complete"])
@@ -567,6 +571,8 @@ class ExportPublicationTests(unittest.TestCase):
                     response = self.post(fmt, request_id="try-approved", base_project_revision=revision, approved=True)
                     self.assertEqual(response.status_code, 422, response.text)
                     self.assertEqual(response.json()["detail"]["code"], "draft_override_required")
+                    self.assertNotIn("X-Export-Delivery-Kind", response.headers)
+                    self.assertNotIn("X-Export-Source-Revision", response.headers)
             replay = self.post(request_id="original-approval")
             self.assertEqual(replay.status_code, 422, replay.text)
             self.assertEqual(self.read_report(original_id).json(), original)
@@ -599,6 +605,9 @@ class ExportPublicationTests(unittest.TestCase):
             replay = self.post(request_id="reasoned-draft", **draft_request)
             self.assertEqual(replay.status_code, 200, replay.text)
             self.assertEqual(replay.headers["X-Export-Report-ID"], draft_id)
+            for response in (draft, replay):
+                self.assertEqual(response.headers["X-Export-Delivery-Kind"], saved_draft["delivery_kind"])
+                self.assertEqual(response.headers["X-Export-Source-Revision"], str(revision))
             self.assertEqual(replay.content, draft.content)
             self.assertEqual(self.store, writes)
 
@@ -837,7 +846,11 @@ class ExportPublicationTests(unittest.TestCase):
                 self.assertEqual(replay.status_code, 200, replay.status_code)
                 self.assertEqual(first.headers.get("X-Export-Report-ID"), report.snapshot_id)
                 self.assertEqual(replay.headers.get("X-Export-Report-ID"), report.snapshot_id)
-                self.assertIn("X-Export-Report-ID", first.headers.get("Access-Control-Expose-Headers", ""))
+                for response in (first, replay):
+                    self.assertEqual(response.headers["X-Export-Delivery-Kind"], "reviewed_design")
+                    self.assertEqual(response.headers["X-Export-Source-Revision"], str(revision))
+                    for header in ("X-Export-Report-ID", "X-Export-Delivery-Kind", "X-Export-Source-Revision"):
+                        self.assertIn(header, response.headers.get("Access-Control-Expose-Headers", ""))
                 self.assertEqual(changed.status_code, 409, changed.text)
                 self.assertIn("different inputs", changed.json()["detail"])
                 self.assertEqual(fresh.status_code, 409, fresh.text)
@@ -982,6 +995,9 @@ class ExportPublicationTests(unittest.TestCase):
                 self.assertEqual(replay.status_code, 200, replay.status_code)
                 self.assertEqual(first.headers.get("X-Export-Report-ID"), snapshot.snapshot_id)
                 self.assertEqual(replay.headers.get("X-Export-Report-ID"), snapshot.snapshot_id)
+                for response in (first, replay):
+                    self.assertEqual(response.headers["X-Export-Delivery-Kind"], "approved")
+                    self.assertEqual(response.headers["X-Export-Source-Revision"], str(before.current_revision))
                 self.assertEqual(replay.headers["content-disposition"], first.headers["content-disposition"])
                 if fmt == "excel":
                     books = [load_workbook(io.BytesIO(reply.content)) for reply in (first, replay)]

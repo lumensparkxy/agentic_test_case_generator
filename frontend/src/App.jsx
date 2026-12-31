@@ -54,7 +54,7 @@ import {
 	UseCaseReviewPage,
 } from "./app/workspaceModules";
 import { readSavedCaseLink, readSavedCaseStep } from "./app/savedCaseLinks";
-import { getSavedFileReportId, readSavedFileReportLink } from "./app/savedFileReportLinks";
+import { fileExportReceipt, readSavedFileReportLink } from "./app/savedFileReportLinks";
 import { getCurrentDeclaredBrowserSetup } from "./app/declaredBrowserSetup";
 import { buildSavedExecutionRunPath, readExecutionFindingsLink } from "./app/executionFindings";
 import {
@@ -4752,8 +4752,7 @@ export default function App() {
 				try {
 					const res = await apiRequest(exportPath, options);
 					if (res.ok) {
-						const reportId = getSavedFileReportId(`export.${format}`, res.headers.get("X-Export-Report-ID"));
-						return { blob: await res.blob(), reportId };
+						return { blob: await res.blob(), receipt: fileExportReceipt(format, res.headers, payload) };
 					}
 					if ([422, 502, 503, 504].includes(res.status)) {
 						const rejection = await res
@@ -4784,17 +4783,13 @@ export default function App() {
 			const filename = buildTestCaseExportFilename(currentProject, format);
 			downloadBlob(file.blob, filename);
 			clearAttempt();
-			const message = reviewedDesignAvailable
-				? `Reviewed design exported as ${format.toUpperCase()}`
-				: `Exported to ${format.toUpperCase()} successfully`;
 			setExportResult({
-				message,
-				reportId: file.reportId,
+				...file.receipt,
 				projectId: operationScope.projectId,
 				accountId: operationScope.userId,
 				displayedSuiteId: payload.source_snapshot_id,
 			});
-			setStatus(message);
+			setStatus(file.receipt.message);
 			await refreshCurrentProject({ hydrate: "after-export", operationScope });
 		} catch (error) {
 			if (isProjectOperationCurrent(operationScope)) {

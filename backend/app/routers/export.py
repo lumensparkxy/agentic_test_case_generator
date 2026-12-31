@@ -7,7 +7,7 @@ from fastapi.responses import Response
 
 from ..services.test_case_quality import placeholder_reason
 from ..services.export_evidence import build_export_evidence
-from ..contracts.exports import EXPORT_REPORT_ID_HEADER, ExportTestCasesDocument
+from ..contracts.exports import EXPORT_DELIVERY_KIND_HEADER, EXPORT_REPORT_ID_HEADER, EXPORT_SOURCE_REVISION_HEADER, ExportTestCasesDocument
 from ..agents.export_agent import export_to_csv, export_to_excel, export_to_jira, export_to_json
 from ..auth.jwt_auth import get_current_user
 from ..models import AuthUser, ExportTestCasesInput, JiraExportInput, JiraExportResponse
@@ -34,6 +34,14 @@ _FILE_EXPORT_RESPONSES = {
             EXPORT_REPORT_ID_HEADER: {
                 "description": "ID of the exact saved project file report. Omitted for exports without a project.",
                 "schema": {"type": "string"},
+            },
+            EXPORT_DELIVERY_KIND_HEADER: {
+                "description": "Delivery classification verified by the server for the downloaded file.",
+                "schema": {"type": "string", "enum": ["draft", "approved", "reviewed_design"]},
+            },
+            EXPORT_SOURCE_REVISION_HEADER: {
+                "description": "Source project revision recorded in the file before report publication. Omitted for exports without a project.",
+                "schema": {"type": "integer", "minimum": 0},
             },
         },
     },
@@ -324,8 +332,14 @@ def _file_export(
     request_id = _get_request_id(request)
     export_layout = _EXACT_STEPS_LAYOUT if export_format in {"csv", "excel"} else None
 
-    def response(content, report_id=None):
+    def response(content, audit, report_id=None):
         headers = {"Content-Disposition": f"attachment; filename=test_cases.{extension}"}
+        if design := audit.get("design_delivery"):
+            headers[EXPORT_DELIVERY_KIND_HEADER] = design["delivery_kind"]
+        elif isinstance(audit.get("is_draft"), bool):
+            headers[EXPORT_DELIVERY_KIND_HEADER] = "draft" if audit["is_draft"] else "approved"
+        if audit.get("project_revision") is not None:
+            headers[EXPORT_SOURCE_REVISION_HEADER] = str(audit["project_revision"])
         if report_id is not None:
             headers[EXPORT_REPORT_ID_HEADER] = report_id
         return Response(content, media_type=media_type, headers=headers)
@@ -334,9 +348,9 @@ def _file_export(
         options = {"include_exact_steps": layout == _EXACT_STEPS_LAYOUT} if export_layout else {}
         return render(payload.test_cases, audit_metadata=audit, **options)
 
-    def render_saved_export(receipt):
+    def saved_response(receipt):
         audit = _replay_export_metadata(receipt, payload, current_user, fingerprint)
-        return render_content(audit, receipt.metadata.get("export_layout"))
+        return response(render_content(audit, receipt.metadata.get("export_layout")), audit, receipt.snapshot_id)
 
     project = None
     if payload.project_id:
@@ -344,13 +358,13 @@ def _file_export(
         fingerprint = _export_request_fingerprint(payload)
         receipt = _find_export_receipt(payload.project_id, current_user, operation, key)
         if receipt:
-            return response(render_saved_export(receipt), receipt.snapshot_id)
+            return saved_response(receipt)
         project = _load_export_project(payload.project_id, current_user)
         if payload.base_project_revision != project.current_revision:
             # A duplicate may have committed between the receipt read and the project read.
             receipt = _find_export_receipt(payload.project_id, current_user, operation, key)
             if receipt:
-                return response(render_saved_export(receipt), receipt.snapshot_id)
+                return saved_response(receipt)
 
     audit = _export_audit_dict(build_export_evidence(payload, project))
     workflow_run_id = start_workflow_run(operation=operation, actor=current_user, request_id=request_id, metadata=audit)
@@ -382,7 +396,7 @@ def _file_export(
                 unit="test_case",
                 result_metadata=result_metadata,
             )
-            return response(content)
+            return response(content, audit)
     except _ExportPublicationUnconfirmed:
         raise
     except Exception as exc:
@@ -402,8 +416,8 @@ def _file_export(
         record_workflow_completed(workflow_run_id, "completed")
     else:
         complete_workflow_run(workflow_run_id, status="completed", metadata={"reused_snapshot_id": snapshot.snapshot_id})
-        content = render_saved_export(snapshot)
-    return response(content, snapshot.snapshot_id)
+        return saved_response(snapshot)
+    return response(content, audit, snapshot.snapshot_id)
 
 
 @router.post("/export/csv", responses=_FILE_EXPORT_RESPONSES)

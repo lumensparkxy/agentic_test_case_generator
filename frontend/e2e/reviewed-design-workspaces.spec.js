@@ -31,6 +31,7 @@ async function setup(
 		staleBoundSource = false,
 		available = true,
 		oldServer = false,
+		legacyExportHeaders = false,
 		runEvidence,
 		browserExecution = false,
 		supersedeExport = false,
@@ -317,8 +318,8 @@ async function setup(
 				project_revision: publishedReport.project_revision,
 				format: publishedReport.payload.format,
 				created_at: "2026-07-17T12:35:00Z",
-				delivery_kind: publishedReport.payload.delivery_kind || "draft",
-				legacy_approved: false,
+				delivery_kind: publishedReport.payload.delivery_kind || (publishedReport.approved ? "approved" : "draft"),
+				legacy_approved: publishedReport.approved,
 				historical: true,
 				stale: false,
 				evidence: {
@@ -332,12 +333,15 @@ async function setup(
 			},
 		});
 	});
-	await page.route("**/export/json", (route) => {
+	await page.route(/\/export\/(json|csv)$/, (route) => {
 		const request = route.request();
+		const format = new URL(request.url()).pathname.split("/").at(-1);
 		const body = request.postDataJSON();
 		exportRequests.push({ body, requestId: request.headers()["x-request-id"] });
 		const draft = body.draft_override_requested === true;
-		const classification = draft ? {} : { delivery_kind: "reviewed_design" };
+		const approved = body.approved === true && !draft;
+		const deliveryKind = draft ? "draft" : approved ? "approved" : "reviewed_design";
+		const classification = deliveryKind === "reviewed_design" ? { delivery_kind: deliveryKind } : {};
 		project.current_revision += 1;
 		const report = {
 			snapshot_id: reportId,
@@ -345,25 +349,27 @@ async function setup(
 			stage: "reports",
 			version: 1,
 			project_revision: project.current_revision,
-			operation: "export.json",
-			approved: false,
-			source_snapshot_id: suiteId,
+			operation: `export.${format}`,
+			approved,
+			source_snapshot_id: body.source_snapshot_id,
 			metadata: classification,
-			payload: { format: "json", source: "export", ...classification, approved: false, draft_override_reason: body.draft_override_reason },
+			payload: { format, source: "export", ...classification, approved, draft_override_reason: body.draft_override_reason },
 		};
 		publishedReport = report;
 		project.current_snapshots.reports = report;
-		project.stage_state.reports = { current_snapshot_id: reportId, version: 1, stale: false, approved: false, metadata: report.metadata };
+		project.stage_state.reports = { current_snapshot_id: reportId, version: 1, stale: false, approved, metadata: report.metadata };
 		summary.recent_reports = [
 			workspaceReportFixture({
 				report_id: reportId,
 				project_id: project.project_id,
 				project_name: project.name,
 				project_revision: project.current_revision,
-				status: "draft",
-				approved: false,
+				status: approved ? "approved" : "draft",
+				approved,
+				format,
+				operation: report.operation,
 				count: 1,
-				source_snapshot_id: suiteId,
+				source_snapshot_id: body.source_snapshot_id,
 				...classification,
 			}),
 		];
@@ -381,8 +387,15 @@ async function setup(
 			project.stage_state.reports.version = 2;
 		}
 		orchestrator.project_revision = project.current_revision;
+		const headers = {
+			"X-Export-Report-ID": reportId,
+			"X-Export-Delivery-Kind": deliveryKind,
+			"X-Export-Source-Revision": String(body.base_project_revision),
+			"Access-Control-Expose-Headers": "X-Export-Report-ID, X-Export-Delivery-Kind, X-Export-Source-Revision",
+		};
+		if (format === "csv") return route.fulfill({ headers, contentType: "text/csv", body: `id\n${caseId}\n` });
 		return route.fulfill({
-			headers: supersedeExport || draft ? { "X-Export-Report-ID": reportId, "Access-Control-Expose-Headers": "X-Export-Report-ID" } : {},
+			headers: legacyExportHeaders ? {} : headers,
 			json: {
 				test_cases: project.current_snapshots.test_cases.payload.test_cases,
 				audit_metadata: {
@@ -394,7 +407,9 @@ async function setup(
 								machine_review_status: reassessment || recordedDesign ? "unavailable" : "approved",
 								human_review_status: humanChangesRequested ? "changes_requested" : "unavailable",
 							}
-						: { design_delivery: { delivery_kind: "reviewed_design", declared_setup: "blocked" } }),
+						: approved
+							? {}
+							: { design_delivery: { delivery_kind: "reviewed_design", declared_setup: "blocked" } }),
 				},
 			},
 		});
@@ -405,6 +420,15 @@ async function setup(
 
 const quality = (page) => page.getByRole("region", { name: "Saved suite quality", exact: true });
 const exportDesign = (page) => page.getByRole("button", { name: "Export reviewed design as JSON API/Import ready", exact: true });
+const draftJson = (page) => page.getByRole("button", { name: "Draft JSON API/Import ready", exact: true });
+const exactReport = (page) => page.getByRole("link", { name: "Open saved report for this download", exact: true });
+
+async function expectReceipt(page, message, sourceRevision) {
+	const receipt = page.getByRole("status", { name: "Export receipt", exact: true });
+	await expect(receipt.getByText(message, { exact: true })).toBeVisible();
+	await expect(receipt.getByText(`Source project revision ${sourceRevision}`, { exact: true })).toBeVisible();
+	await expect(exactReport(page)).toHaveAttribute("href", `${root}/${v2 ? "deliver" : "reports"}?report=${reportId}`);
+}
 
 test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspace-only" }, () => {
 	test.skip(!v2, "Requires the opt-in project workspaces");
@@ -426,7 +450,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			page.waitForResponse((response) => new URL(response.url()).pathname === `${root}/orchestrator/status` && response.ok()),
 			page.goto(`${root}/deliver`),
 		]);
-		const json = page.getByRole("button", { name: "JSON API/Import ready", exact: true });
+		const json = draftJson(page);
 		await expect(page.getByText("The saved design proof could not be verified.", { exact: false })).toBeVisible();
 		await expect(page.getByText("Approved for export", { exact: true })).toHaveCount(0);
 		await expect(exportDesign(page)).toHaveCount(0);
@@ -458,7 +482,8 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			draft_override_reason: reason,
 		});
 		expect(exportRequests[0].body).not.toHaveProperty("delivery_intent");
-		await page.getByRole("link", { name: "Open saved report for this download", exact: true }).press("Enter");
+		await expectReceipt(page, "Draft exported as JSON", exportRequests[0].body.base_project_revision);
+		await exactReport(page).press("Enter");
 		await expect(page.getByRole("heading", { name: "Saved file report", exact: true })).toBeVisible();
 		await expect(page.getByText("Draft", { exact: true })).toBeVisible();
 		await expect(page.getByText(reason, { exact: true })).toBeVisible();
@@ -481,7 +506,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			await expect(page.getByText(message, { exact: false })).toBeVisible();
 			await expect(page.getByText("Approved for export", { exact: true })).toHaveCount(0);
 			await expect(exportDesign(page)).toHaveCount(0);
-			await expect(page.getByRole("button", { name: "JSON API/Import ready", exact: true })).toBeDisabled();
+			await expect(draftJson(page)).toBeDisabled();
 			await expect(page.getByRole("checkbox", { name: "Export draft anyway", exact: true })).toBeVisible();
 			expect(writes).toEqual([]);
 			expect(errors).toEqual([]);
@@ -518,11 +543,12 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 
 	test("reads an earlier saved report while fresh file actions are stale", async ({ page }) => {
 		const { errors, project, writes, reportReads } = await setup(page);
+		const sourceRevision = project.current_revision;
 		await page.goto(`${root}/deliver`);
 		const download = page.waitForEvent("download");
 		await exportDesign(page).press("Enter");
 		await download;
-		await expect(page.getByText("Reviewed design exported as JSON", { exact: true })).toBeVisible();
+		await expectReceipt(page, "Reviewed design exported as JSON", sourceRevision);
 		project.stage_state.test_cases.stale = true;
 		project.reviewed_design_available = false;
 		Object.assign(project.suite_quality, { source_freshness: "stale", design_status: "unknown", reason_codes: ["sources_stale"] });
@@ -537,7 +563,8 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 	});
 
 	test("requires a reasoned draft after human changes to the exact saved suite", async ({ page }, testInfo) => {
-		const { errors, exportRequests, writes, testCase, reportReads } = await setup(page, { suiteHumanReview: "current" });
+		const { errors, exportRequests, writes, testCase, reportReads, project } = await setup(page, { suiteHumanReview: "current" });
+		const sourceRevision = project.current_revision;
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto(`${root}/review/tests`);
 		const overview = quality(page).locator("summary").first();
@@ -550,7 +577,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 
 		await page.getByRole("navigation", { name: "Project workspaces" }).getByRole("link", { name: "Deliver", exact: true }).press("Enter");
 		await expect(page).toHaveURL(`${root}/deliver`);
-		const json = page.getByRole("button", { name: "JSON API/Import ready", exact: true });
+		const json = draftJson(page);
 		await expect(quality(page)).toContainText(/Independent design\s*Complete/);
 		await expect(quality(page)).toContainText(/Human suite acceptance\s*Changes requested/);
 		await expect(page.getByText("Human review requested changes to this saved suite.", { exact: false })).toBeVisible();
@@ -579,18 +606,50 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		expect(exportRequests).toHaveLength(1);
 		expect(exportRequests[0].body).toMatchObject({
 			approved: false,
+			base_project_revision: sourceRevision,
 			source_snapshot_id: suiteId,
 			draft_override_requested: true,
 			draft_override_reason: reason,
 		});
 		expect(exportRequests[0].body).not.toHaveProperty("delivery_intent");
-		await page.getByRole("link", { name: "Open saved report for this download", exact: true }).press("Enter");
+		await expectReceipt(page, "Draft exported as JSON", exportRequests[0].body.base_project_revision);
+		await exactReport(page).press("Enter");
 		await expect(page.getByRole("heading", { name: "Saved file report", exact: true })).toBeVisible();
 		await expect(page.getByText("Draft", { exact: true })).toBeVisible();
+		await expect(page.getByRole("region", { name: "Saved file report" })).toContainText(
+			new RegExp(`Project revision\\s*${sourceRevision + 1}(?!\\d)`)
+		);
 		await expect(page.getByText(reason, { exact: true })).toBeVisible();
 		expect(reportReads).toContain(reportId);
 		expect(writes).toEqual(["POST /export/json"]);
 		expect(errors).toEqual([]);
+	});
+
+	test("a draft CSV receipt opens the matching saved report", async ({ page }) => {
+		const { project, exportRequests, reportReads } = await setup(page, { suiteHumanReview: "current" });
+		const sourceRevision = project.current_revision;
+		await page.goto(`${root}/deliver`);
+		const csv = page.getByRole("button", { name: "Draft CSV Excel compatible", exact: true });
+		await expect(csv).toBeDisabled();
+		await expect(page.getByRole("button", { name: "Draft Excel Formatted .xlsx", exact: true })).toBeDisabled();
+		await page.getByRole("checkbox", { name: "Export draft anyway", exact: true }).check();
+		const reason = "Review the order details before approval.";
+		await page.getByRole("textbox", { name: "Reason for exporting this draft" }).fill(reason);
+		await Promise.all([page.waitForEvent("download"), csv.click()]);
+		expect(exportRequests).toHaveLength(1);
+		expect(exportRequests[0].body).toMatchObject({
+			approved: false,
+			draft_override_requested: true,
+			draft_override_reason: reason,
+			base_project_revision: sourceRevision,
+		});
+		await expectReceipt(page, "Draft exported as CSV", sourceRevision);
+		await exactReport(page).click();
+		const report = page.getByRole("region", { name: "Saved file report" });
+		await expect(report.getByText("Draft", { exact: true })).toBeVisible();
+		await expect(report.getByText("CSV", { exact: true })).toBeVisible();
+		await expect(report).toContainText(reason);
+		expect(reportReads).toEqual([reportId]);
 	});
 
 	test("a draft accepts exactly 1,000 characters after trimming and records the full reason", async ({ page }) => {
@@ -601,7 +660,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		await expect(field).toHaveAccessibleDescription("Use 1,000 characters or fewer.");
 		const reason = "A".repeat(999) + "🧪";
 		await field.fill(` ${reason} `);
-		const json = page.getByRole("button", { name: "JSON API/Import ready", exact: true });
+		const json = draftJson(page);
 		await expect(json).toBeEnabled();
 		const [download] = await Promise.all([page.waitForEvent("download"), json.click()]);
 		const file = JSON.parse(await readFile(await download.path(), "utf8"));
@@ -616,7 +675,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		const { errors, exportRequests, writes, testCase, reportReads } = await setup(page, { reassessment: true });
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto(`${root}/deliver`);
-		const json = page.getByRole("button", { name: "JSON API/Import ready", exact: true });
+		const json = draftJson(page);
 		await expect(page.getByText("The saved design needs reassessment.", { exact: false })).toBeVisible();
 		await expect(page.getByText("Approved for export", { exact: true })).toHaveCount(0);
 		await expect(exportDesign(page)).toHaveCount(0);
@@ -661,7 +720,8 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			draft_override_reason: reason,
 		});
 		expect(exportRequests[0].body).not.toHaveProperty("delivery_intent");
-		await page.getByRole("link", { name: "Open saved report for this download", exact: true }).press("Enter");
+		await expectReceipt(page, "Draft exported as JSON", exportRequests[0].body.base_project_revision);
+		await exactReport(page).press("Enter");
 		await expect(page.getByRole("heading", { name: "Saved file report", exact: true })).toBeVisible();
 		await expect(page.getByText("Draft", { exact: true })).toBeVisible();
 		await expect(page.getByText(reason, { exact: true })).toBeVisible();
@@ -671,7 +731,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 	});
 
 	test("delivers the exact reviewed design while browser setup stays blocked", async ({ page }, testInfo) => {
-		const { errors, exportRequests, writes, testCase, historicalRun } = await setup(page);
+		const { errors, exportRequests, writes, testCase, historicalRun } = await setup(page, { legacyExportHeaders: true });
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto(`${root}/review/tests`);
 		await expect(quality(page)).toContainText(/Independent design\s*Complete/);
@@ -851,7 +911,8 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 	});
 
 	test("links a completed download to its own saved file after a newer publication", async ({ page }, testInfo) => {
-		const { writes, reportReads, errors, testCase, exportRequests } = await setup(page, { supersedeExport: true });
+		const { writes, reportReads, errors, testCase, exportRequests, project } = await setup(page, { supersedeExport: true });
+		const sourceRevision = project.current_revision;
 		const releaseProjectRead = createDeferred();
 		let waitingForProjectRead = false;
 		await page.route(`**${root}`, async (route) => {
@@ -876,6 +937,8 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			"href",
 			`${root}/deliver?report=${newerReportId}`
 		);
+		expect(exportRequests[0].body).toMatchObject({ delivery_intent: "reviewed_design", base_project_revision: sourceRevision });
+		await expectReceipt(page, "Reviewed design exported as JSON", sourceRevision);
 		await expect(downloadedReport).toBeInViewport();
 		await expect(page).toHaveURL(`${root}/deliver`);
 		expect(reportReads).toEqual([]);
@@ -886,6 +949,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		await expect(report).toContainText(reportId);
 		await expect(report).toContainText("Historical");
 		await expect(report).toContainText("Reviewed design");
+		await expect(report).toContainText(new RegExp(`Project revision\\s*${sourceRevision + 1}(?!\\d)`));
 		await expect(report).toContainText("JSON");
 		await report.getByText("Original saved cases", { exact: true }).press("Enter");
 		await expect(report).toContainText(testCase.artifact_version_id);
@@ -1271,7 +1335,7 @@ test("respects an older exact requested-changes record without a quality project
 	const { errors, writes } = await setup(page, { suiteHumanReview: "legacy", oldServer: true });
 	await page.goto(v2 ? `${root}/deliver` : `${root}/reports`);
 	await expect(page.getByText("Human review requested changes to this saved suite.", { exact: false })).toBeVisible();
-	await expect(page.getByRole("button", { name: "JSON API/Import ready", exact: true })).toBeDisabled();
+	await expect(draftJson(page)).toBeDisabled();
 	await expect(page.getByRole("checkbox", { name: "Export draft anyway", exact: true })).toBeVisible();
 	expect(writes).toEqual([]);
 	expect(errors).toEqual([]);
