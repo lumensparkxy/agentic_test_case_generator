@@ -559,6 +559,7 @@ export default function App() {
 		setIsExporting,
 		draftExportOverrideRequested,
 		setDraftExportOverrideRequested,
+		draftReasonField,
 		draftExportOverrideReason,
 		setDraftExportOverrideReason,
 		resetExportWorkflowState,
@@ -7395,7 +7396,7 @@ export default function App() {
 											exportGateLocked={exportGateLocked}
 											draftExportOverrideRequested={draftExportOverrideRequested}
 											setDraftExportOverrideRequested={setDraftExportOverrideRequested}
-											draftExportOverrideReason={draftExportOverrideReason}
+											draftReasonField={draftReasonField}
 											setDraftExportOverrideReason={setDraftExportOverrideReason}
 											isExporting={isExporting}
 											authActionDisabled={authActionDisabled}

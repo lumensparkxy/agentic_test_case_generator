@@ -33,7 +33,7 @@ export default function ExportPanel({
 	exportGateLocked,
 	draftExportOverrideRequested,
 	setDraftExportOverrideRequested,
-	draftExportOverrideReason,
+	draftReasonField,
 	setDraftExportOverrideReason,
 	isExporting,
 	authActionDisabled,
@@ -166,13 +166,22 @@ export default function ExportPanel({
 								<span>Export draft anyway</span>
 							</label>
 							{draftExportOverrideRequested && (
-								<Textarea
-									className="draft-export-reason"
-									placeholder="Reason for exporting this draft"
-									aria-label="Reason for exporting this draft"
-									value={draftExportOverrideReason}
-									onChange={(event) => setDraftExportOverrideReason(event.target.value)}
-								/>
+								<>
+									<Textarea
+										aria-invalid={draftReasonField.excess > 0}
+										aria-describedby="draft-export-reason-help"
+										className="draft-export-reason"
+										placeholder="Reason for exporting this draft"
+										aria-label="Reason for exporting this draft"
+										value={draftReasonField.value}
+										onChange={(event) => setDraftExportOverrideReason(event.target.value)}
+									/>
+									<p id="draft-export-reason-help" role={draftReasonField.excess ? "alert" : undefined}>
+										Use {draftReasonField.limit.toLocaleString("en-US")} characters or fewer.
+										{draftReasonField.excess > 0 &&
+											` Remove ${draftReasonField.excess} more character${draftReasonField.excess === 1 ? "" : "s"} to export.`}
+									</p>
+								</>
 							)}
 						</div>
 					)}
