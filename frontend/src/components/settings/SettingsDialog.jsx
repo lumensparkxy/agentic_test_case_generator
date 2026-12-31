@@ -24,12 +24,6 @@ function useConnectionFeedback(save, values, requiredFields) {
 	}, [invalidAttempt]);
 	const attempt = useRef(0);
 	const actionsRef = useRef(null);
-	useLayoutEffect(() => {
-		const actions = actionsRef.current;
-		if (error && actions?.contains(document.activeElement)) {
-			actions.scrollIntoView({ block: "nearest", inline: "nearest" });
-		}
-	}, [error]);
 	const clearError = () => {
 		attempt.current++;
 		setError("");

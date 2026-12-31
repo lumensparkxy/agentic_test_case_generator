@@ -372,3 +372,44 @@
 .settings-dialog-body input {
 	scroll-margin-block: 2.25rem 0.5rem;
 }
+
+@media (max-width: 768px) and (min-height: 541px) {
+	.settings-dialog-header {
+		padding-block: 0.25rem;
+		align-items: center;
+	}
+	.settings-dialog-header p {
+		display: none;
+	}
+	.settings-dialog-nav {
+		gap: 0;
+		padding-block: 0.25rem;
+		flex-shrink: 0;
+	}
+	.settings-dialog-nav .settings-nav-btn[data-variant="tab"] {
+		min-height: 40px;
+		padding-block: 0.25rem;
+	}
+	.settings-dialog-body {
+		padding-block: 0.75rem;
+		overscroll-behavior: contain;
+	}
+}
+
+.settings-integration-card .jira-summary-pill {
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+	.settings-integration-card .jira-connected-actions,
+	.settings-integration-card .jira-connection-actions {
+		align-items: stretch;
+	}
+	.settings-integration-card .jira-card-header {
+		gap: 0.5rem;
+	}
+	.settings-integration-card .jira-connection-actions {
+		grid-column: 1 / -1;
+	}
+}
