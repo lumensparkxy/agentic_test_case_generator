@@ -42,11 +42,16 @@ for (const [width, height] of [
 		await page.screenshot({ path: testInfo.outputPath("focused-field.png") });
 		if (width <= 390) {
 			for (const name of ["JIRA", "Azure DevOps"]) {
-				const submit = panel.getByRole("button", { name: `Connect ${name}`, exact: true });
-				await submit.click();
+				const card = panel.locator(".settings-integration-card").filter({ has: page.getByRole("heading", { name }) });
+				const submit = card.getByRole("button", { name: `Connect ${name}`, exact: true });
+				await card.locator('input[type="password"]').focus();
+				await page.keyboard.press("Tab");
+				await expect(submit).toBeFocused();
+				await page.keyboard.press("Enter");
 				const alert = panel.getByRole("alert").filter({ hasText: `Enter your ${name}` });
 				await expect(alert).toBeVisible();
-				await alert.scrollIntoViewIfNeeded();
+				await expect(submit).toBeFocused();
+				await visible(submit);
 				await visible(alert);
 				const message = await alert.boundingBox();
 				expect((await submit.boundingBox()).y).toBeGreaterThanOrEqual(message.y + message.height - 1);

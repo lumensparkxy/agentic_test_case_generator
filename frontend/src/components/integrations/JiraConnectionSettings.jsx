@@ -8,6 +8,7 @@ export default function JiraConnectionSettings({
 	connect,
 	error,
 	clearError,
+	actionsRef,
 	authActionDisabled,
 	isSavingJiraConnection,
 	isJiraConnectionLoading,
@@ -64,7 +65,7 @@ export default function JiraConnectionSettings({
 							onChange={(event) => setJiraConnectionForm((prev) => ({ ...prev, apiToken: event.target.value }))}
 						/>
 					</div>
-					<div className="panel-form button-row jira-connection-actions">
+					<div ref={actionsRef} className="panel-form button-row jira-connection-actions">
 						{error && (
 							<Alert role="alert" tone="danger">
 								{error}
