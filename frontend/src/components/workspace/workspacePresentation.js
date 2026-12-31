@@ -6,6 +6,8 @@ import {
 	getReviewActionTitle,
 } from "../../app/workflowRoutes";
 
+export const MAX_PROJECT_NAME_LENGTH = 160;
+
 const PROJECT_WORKSPACES_V2 = import.meta.env.VITE_PROJECT_WORKSPACES_V2 === "true";
 
 const STATUS_LABELS = Object.freeze({

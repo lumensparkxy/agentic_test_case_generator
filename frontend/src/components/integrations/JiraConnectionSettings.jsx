@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { Alert } from "../ui/surfaces";
 import { Field, Input, Button } from "../ui/controls";
 export default function JiraConnectionSettings({
 	jiraConnected,
@@ -13,6 +15,11 @@ export default function JiraConnectionSettings({
 	deleteStoredJiraConnection,
 	isDeletingJiraConnection,
 }) {
+	const [error, setError] = useState("");
+	const connect = async () => {
+		setError("");
+		setError((await saveJiraConnection()) || "");
+	};
 	return (
 		<div className="jira-card settings-integration-card">
 			<div className="jira-card-header">
@@ -34,7 +41,7 @@ export default function JiraConnectionSettings({
 				</div>
 			) : null}
 			{!jiraConnected ? (
-				<div className="panel-form two-cols jira-connection-form">
+				<div className="panel-form two-cols jira-connection-form" onChangeCapture={() => setError("")}>
 					<Field className="form-group">
 						<label>JIRA base URL</label>
 						<Input
@@ -62,7 +69,12 @@ export default function JiraConnectionSettings({
 						/>
 					</div>
 					<div className="panel-form button-row jira-connection-actions">
-						<Button onClick={saveJiraConnection} disabled={authActionDisabled || isSavingJiraConnection || isJiraConnectionLoading}>
+						{error && (
+							<Alert role="alert" tone="danger">
+								{error}
+							</Alert>
+						)}
+						<Button onClick={connect} disabled={authActionDisabled || isSavingJiraConnection || isJiraConnectionLoading}>
 							{isSavingJiraConnection ? "⏳ Connecting..." : "Connect JIRA"}
 						</Button>
 						{isJiraConnectionLoading && <span className="helper-text">Refreshing JIRA connection…</span>}
