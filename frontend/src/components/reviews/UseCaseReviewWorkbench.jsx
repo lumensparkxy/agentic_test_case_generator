@@ -479,6 +479,7 @@ export default function UseCaseReviewWorkbench({
 		projectId: project.project_id,
 		snapshotId: snapshot.snapshot_id,
 		name: "scenario-review",
+		perTab: true,
 		initialValue: { query: "", items: {}, revision: project.current_revision, statusFilter: "", flagFilters: [] },
 	});
 	const { query, items: drafts } = recovery.value;

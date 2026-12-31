@@ -93,11 +93,16 @@ export default function ScenarioReviewTable({
 	};
 	// A whole-plan error shares this hook, but only the same attempted row edits can be retried.
 	const retryable = dirty && !disabled && attemptedDrafts === drafts && review.status === "error";
+	const clearDrafts = () =>
+		recovery.clear({
+			matches: (draft) => draft.revision === draftRevision && JSON.stringify(draft.items) === JSON.stringify(drafts),
+			retain: (draft) => ({ ...draft, items: {} }),
+		});
 	const save = async () => {
 		if (!dirty || disabled) return;
 		setAttemptedDrafts(drafts);
 		const response = await review.submit({ scenarioReviews: Object.values(drafts) });
-		if (response) setDrafts({});
+		if (response) clearDrafts();
 	};
 	return (
 		<>
@@ -132,7 +137,7 @@ export default function ScenarioReviewTable({
 				</p>
 				{dirty ? (
 					<>
-						<Button variant="secondary" size="compact" disabled={review.isSubmitting || review.isReloading} onClick={() => setDrafts({})}>
+						<Button variant="secondary" size="compact" disabled={review.isSubmitting || review.isReloading} onClick={clearDrafts}>
 							Discard edits
 						</Button>
 						<Button size="compact" disabled={disabled} onClick={() => void save()}>
@@ -158,7 +163,7 @@ export default function ScenarioReviewTable({
 							disabled={review.isReloading}
 							onClick={async () => {
 								const project = await review.reloadLatest();
-								if (project) setDrafts({});
+								if (project) clearDrafts();
 							}}
 						>
 							Reload latest and discard edits
