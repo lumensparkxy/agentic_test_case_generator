@@ -571,3 +571,113 @@
 		min-height: 40px;
 	}
 }
+
+/* Reflow the same controls when the comparison columns no longer fit. */
+.scenario-table-scroll,
+.traceability-table-wrapper {
+	container-type: inline-size;
+}
+
+@container (width < 800px) {
+	.scenario-review-table thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	.scenario-review-table,
+	.scenario-review-table tbody,
+	.scenario-review-table tbody tr {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.scenario-review-table {
+		/* Override the resizable table's inline desktop minimum. */
+		min-width: 0 !important;
+	}
+	.scenario-review-table colgroup,
+	.scenario-review-table .ui-column-divider {
+		display: none;
+	}
+	.scenario-review-table :is(.review-row-toggle, .scenario-status-filter) {
+		width: 100%;
+	}
+	.scenario-review-table .review-row-preview {
+		display: block;
+	}
+	.scenario-table-scroll
+		.scenario-review-table
+		.scenario-review-row
+		:is(.review-row-toggle, select.ui-input:not([multiple]), .ui-multi-select-trigger) {
+		min-height: 44px;
+	}
+	.scenario-review-table .scenario-review-row select {
+		scroll-margin-block-start: 11rem;
+	}
+	.scenario-review-table .scenario-review-row > th {
+		color: var(--primary);
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+	.scenario-review-table .scenario-review-row > :is(td, th) {
+		padding: 3px 10px;
+		border: 0;
+	}
+	.scenario-review-row {
+		padding-block: 8px;
+		border-bottom: 1px solid var(--border-color);
+	}
+}
+
+.traceability-field {
+	display: none;
+}
+
+@container (width < 640px) {
+	.traceability-table thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	.traceability-table,
+	.traceability-table tbody,
+	.traceability-table tbody tr {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.traceability-table {
+		min-width: 0;
+	}
+	.traceability-table tbody tr {
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 6px;
+		padding: 12px;
+	}
+	.traceability-table tbody tr + tr {
+		border-top: 1px solid var(--border-color);
+	}
+	.traceability-table tbody td {
+		border: 0;
+		padding: 0;
+		min-width: 0;
+	}
+	.traceability-table tbody td:last-child {
+		grid-area: 1 / 2;
+	}
+	.traceability-table tbody td:nth-child(2),
+	.traceability-table tbody td:nth-child(3) {
+		grid-column: 1 / -1;
+	}
+	.traceability-table .traceability-missing-text {
+		display: none;
+	}
+	.traceability-table .traceability-field {
+		display: inline;
+		color: var(--text-muted);
+	}
+}

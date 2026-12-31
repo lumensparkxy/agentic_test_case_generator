@@ -126,16 +126,65 @@ test("editing a previously approved version revokes its whole-version decision",
 	expect(api.getProject().stage_state.use_cases.approved).toBe(false);
 });
 
-for (const width of [390, 1488])
-	test(`scenario controls are accessible and the table scrolls inside the page at ${width}px`, async ({ page }) => {
-		await page.setViewportSize({ width, height: 900 });
-		await open(page);
-		const region = page.getByRole("region", { name: "Use case scenarios table", exact: true });
-		await expect(region).toHaveAttribute("tabindex", "0");
-		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-		const results = await new AxeBuilder({ page }).include(".scenario-table-scroll").analyze();
-		expect(results.violations).toEqual([]);
+for (const [width, height] of [
+	[320, 568],
+	[390, 844],
+	[1488, 900],
+]) {
+	test.describe(`Scenario review at ${width} × ${height}`, () => {
+		const touch = width < 800;
+		test.use({ viewport: { width, height }, hasTouch: touch });
+
+		test("keeps the second scenario identifiable while changing and saving only its status", async ({ page }, testInfo) => {
+			const project = useCaseProjectFixture();
+			const [first, second] = project.current_snapshots.use_cases.payload.coverage_plan[0].scenarios;
+			const title = "Complete express checkout with a saved payment method when the customer’s card is";
+			first.title = `${title} valid`;
+			second.title = `${title} declined`;
+			const api = await open(page, { initialProject: project });
+			const region = page.getByRole("region", { name: "Use case scenarios table", exact: true });
+			await expect(region).toHaveAttribute("tabindex", "0");
+			const table = region.getByRole("table", { name: "Use case scenarios by requirement", exact: true });
+			const decision = page.getByRole("combobox", { name: `Review status for ${second.id}`, exact: true });
+			const row = table.getByRole("row").filter({ has: decision });
+			const identity = row.getByRole("rowheader");
+			const preview = row.getByRole("button", { name: `Review ${second.id}: ${second.title}`, exact: true });
+			await expect(identity).toHaveText(second.id);
+			await expect(decision).toHaveValue("needs_review");
+			await row.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+			await preview.press("Tab");
+			await expect(decision).toBeFocused();
+			await page.keyboard.press("a");
+			await expect(decision).toHaveValue("approved");
+			await expect(decision).toBeFocused();
+			await expect(decision).toHaveCSS("outline-style", "solid");
+			await expect(row.getByText("Unsaved", { exact: true })).toBeVisible();
+			for (const item of [identity, preview, decision]) await expect(item).toBeInViewport({ ratio: 1 });
+			expect(await region.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+			if (touch) {
+				expect((await decision.boundingBox()).height).toBeGreaterThanOrEqual(44);
+				const text = preview.getByText(second.title, { exact: true });
+				expect(await text.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
+			}
+			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+			await page.screenshot({ path: testInfo.outputPath(`scenario-second-row-${width}.png`) });
+			const results = await new AxeBuilder({ page }).include(".scenario-table-scroll").analyze();
+			expect(results.violations).toEqual([]);
+			await expect(status(page)).toHaveValue("needs_review");
+			expect(api.requests.review).toHaveLength(0);
+			const save = page.getByRole("button", { name: "Save reviews", exact: true });
+			if (touch) await save.tap();
+			else await save.press("Enter");
+			await expect(page.getByRole("status", { name: "Review outcome" })).toHaveText("Scenario reviews saved.");
+			expect(api.requests.review).toHaveLength(1);
+			expect(api.requests.review[0].payload.scenario_reviews).toEqual([
+				{ requirement_id: second.requirement_id, scenario_id: second.id, status: "approved", quality_flags: [] },
+			]);
+			await expect(status(page)).toHaveValue("needs_review");
+			await expect(decision).toHaveValue("approved");
+		});
 	});
+}
 
 test("column dividers support pointer and keyboard resizing without losing drafts", async ({ page }) => {
 	await page.setViewportSize({ width: 1488, height: 900 });
@@ -322,16 +371,25 @@ test("older narrow saved widths still fill the table container", async ({ page }
 test("tables fit browser resizing before and after persisted column edits", async ({ page }) => {
 	await page.setViewportSize({ width: 1488, height: 900 });
 	await open(page);
-	const tables = page.getByRole("table");
 	const region = page.getByRole("region", { name: "Use case scenarios table", exact: true });
+	const table = region.getByRole("table", { name: "Use case scenarios by requirement", exact: true });
 	const checkFit = async () => {
-		for (const table of await tables.all())
-			await expect
-				.poll(async () => {
-					const expected = Math.max(800, await region.evaluate((node) => node.clientWidth));
-					return Math.abs((await table.boundingBox()).width - expected);
-				})
-				.toBeLessThan(1);
+		const width = await region.evaluate((node) => node.clientWidth);
+		await expect.poll(async () => Math.abs((await table.boundingBox()).width - width)).toBeLessThan(1);
+		await expect(table.getByRole("columnheader")).toHaveCount(4);
+		if (width < 800) {
+			await expect(table.getByRole("separator")).toHaveCount(0);
+			const row = table.getByRole("row").filter({ has: status(page) });
+			const stacked = await row.evaluate((element) => {
+				const boxes = Array.from(element.cells, (cell) => cell.getBoundingClientRect());
+				return boxes.every((box, index) => index === 0 || box.top >= boxes[index - 1].bottom - 1);
+			});
+			expect(stacked).toBe(true);
+		} else {
+			await expect(table.getByRole("separator")).toHaveCount(3);
+			const widths = await table.getByRole("columnheader").evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
+			for (const [i, minimum] of [140, 200, 150, 150].entries()) expect(widths[i]).toBeGreaterThanOrEqual(minimum - 1);
+		}
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 	};
 	for (const width of [1150, 1488]) {
@@ -339,19 +397,13 @@ test("tables fit browser resizing before and after persisted column edits", asyn
 		await checkFit();
 	}
 	await status(page).selectOption("approved");
-	await tables.first().getByRole("separator", { name: "Resize Title / objective column", exact: true }).press("ArrowRight");
+	await table.getByRole("separator", { name: "Resize Title / objective column", exact: true }).press("ArrowRight");
 	const saved = await page.evaluate(() => localStorage.getItem("tcg.columns.use-cases-grouped-v1"));
-	for (const width of [1150, 1800, 390, 1488]) {
+	for (const width of [1150, 1800, 390, 320, 1488]) {
 		await page.setViewportSize({ width, height: 900 });
 		await checkFit();
 		await expect(status(page)).toHaveValue("approved");
 		expect(await page.evaluate(() => localStorage.getItem("tcg.columns.use-cases-grouped-v1"))).toBe(saved);
-		const first = await tables
-			.first()
-			.getByRole("columnheader")
-			.evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
-
-		for (const [i, minimum] of [140, 200, 150, 150].entries()) expect(first[i]).toBeGreaterThanOrEqual(minimum - 1);
 	}
 	await page.reload();
 	await expect(status(page)).toBeVisible();

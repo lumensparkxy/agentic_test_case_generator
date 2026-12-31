@@ -168,21 +168,29 @@ export default function TraceabilityMatrixPanel({
 									</td>
 									<td>
 										{linkedTestCases.length ? (
-											<LinkedCaseTags
-												requirementId={requirement.id}
-												cases={linkedTestCases}
-												paths={paths}
-												onOpenCase={onOpenCase}
-												expanded={
-													expandedRequirements.has(requirement.id) || (restoreOverflow && requirement.id === returnCase.requirementId)
-												}
-												onToggle={toggleOverflow}
-											/>
+											<>
+												<span aria-hidden="true" className="traceability-field">
+													Linked tests ·{" "}
+												</span>
+												<LinkedCaseTags
+													requirementId={requirement.id}
+													cases={linkedTestCases}
+													paths={paths}
+													onOpenCase={onOpenCase}
+													expanded={
+														expandedRequirements.has(requirement.id) || (restoreOverflow && requirement.id === returnCase.requirementId)
+													}
+													onToggle={toggleOverflow}
+												/>
+											</>
 										) : (
 											<span className="traceability-missing-text">No linked tests</span>
 										)}
 									</td>
 									<td>
+										<span aria-hidden="true" className="traceability-field">
+											Linked scenarios ·{" "}
+										</span>
 										{scenarioSummary &&
 										scenarioSummary.planned_scenarios > 0 &&
 										Number.isInteger(scenarioSummary.covered_scenarios) &&
