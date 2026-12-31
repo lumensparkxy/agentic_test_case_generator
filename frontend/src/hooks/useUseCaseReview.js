@@ -336,7 +336,8 @@ export default function useUseCaseReview({
 					approval.accept(response, requestId, "generate_tests");
 				}
 				retryIdentityRef.current = null;
-				recoveryRef.current.clear({ keepVisible: true });
+				// Only a whole-plan decision consumes the decision draft.
+				if (!scenarioReviews) recoveryRef.current.clear({ keepVisible: true });
 				activeRequestRef.current = { ...activeRequestRef.current, phase: "committed" };
 				setOutcome({
 					status: "submitting",
