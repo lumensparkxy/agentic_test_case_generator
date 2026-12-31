@@ -681,3 +681,10 @@
 		color: var(--text-muted);
 	}
 }
+
+.requirement-scope-note {
+	margin-block-start: 4px;
+	font-size: var(--font-secondary);
+	color: var(--text-muted);
+	line-height: 1.3;
+}
