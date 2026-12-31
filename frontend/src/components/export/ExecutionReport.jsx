@@ -114,6 +114,7 @@ function CaseOutcomes({ results, caseNavigation }) {
 }
 
 function PlaywrightExecutionReport({
+	historical,
 	report,
 	notice,
 	onRetry,
@@ -164,7 +165,12 @@ function PlaywrightExecutionReport({
 							Source suite snapshot <code>{report.source_snapshot_id}</code>
 						</p>
 					)}
-					{report.historical && <p className="helper-text">Historical run from project revision {report.project_revision}.</p>}
+					{(report.historical || historical || Number.isInteger(report.project_revision)) && (
+						<p className="helper-text">
+							{report.historical || historical ? "Historical run" : "Run"}
+							{Number.isInteger(report.project_revision) ? ` from project revision ${report.project_revision}.` : " · revision unavailable"}
+						</p>
+					)}
 					<RunnerIssues issues={report.issues} />
 					{!notice && <CaseOutcomes results={report.results} caseNavigation={caseNavigation} />}
 					{findingsLink && <p className="execution-finding-next-action">{findingsLink}</p>}
@@ -199,6 +205,8 @@ function PlaywrightExecutionReport({
 }
 
 function SavedExecutionReport({
+	staleSuiteId,
+	onEvidence,
 	projectId,
 	runRecordId,
 	fallbackReport,
@@ -211,6 +219,10 @@ function SavedExecutionReport({
 }) {
 	const [result, setResult] = useState(null);
 	const [attempt, setAttempt] = useState(0);
+	const publish = useEffectEvent((value) => {
+		setResult(value);
+		onEvidence?.(value.run || null);
+	});
 	const fetchRun = useEffectEvent((signal) =>
 		readExactSavedExecutionRun({ projectId, runRecordId, expectedSuiteSnapshotId, request, signal })
 	);
@@ -220,9 +232,9 @@ function SavedExecutionReport({
 		async function load() {
 			try {
 				const run = await fetchRun(controller.signal);
-				if (!controller.signal.aborted) setResult(run ? { run } : { notice: "Saved evidence for this run is unavailable." });
+				if (!controller.signal.aborted) publish(run ? { run } : { notice: "Saved evidence for this run is unavailable." });
 			} catch {
-				if (!controller.signal.aborted) setResult({ notice: "Couldn’t load saved evidence for this run.", retryable: true });
+				if (!controller.signal.aborted) publish({ notice: "Couldn’t load saved evidence for this run.", retryable: true });
 			}
 		}
 		load();
@@ -253,7 +265,8 @@ function SavedExecutionReport({
 		: null;
 	return (
 		<PlaywrightExecutionReport
-			report={result?.run || fallbackReport}
+			historical={Boolean(staleSuiteId && (result?.run || fallbackReport)?.source_snapshot_id === staleSuiteId)}
+			report={result?.run || (result && onEvidence ? null : fallbackReport)}
 			notice={result ? result.notice : "Loading saved run evidence…"}
 			onRetry={result?.retryable ? retry : undefined}
 			caseNavigation={caseNavigation}
@@ -269,6 +282,8 @@ function SavedExecutionReport({
 }
 
 export default function ExecutionReport({
+	suiteStale,
+	onEvidence,
 	currentProject,
 	accountId,
 	executionRunResult,
@@ -290,6 +305,8 @@ export default function ExecutionReport({
 	const savedRunId = runRecordId || latest?.run_record_id || savedRecordIdForSnapshot(latest, currentProject);
 	return savedRunId && projectId ? (
 		<SavedExecutionReport
+			staleSuiteId={suiteStale ? currentSuiteSnapshotId : null}
+			onEvidence={onEvidence}
 			key={JSON.stringify([accountId, projectId, savedRunId, Boolean(runRecordId), expectedSuiteSnapshotId])}
 			projectId={projectId}
 			runRecordId={savedRunId}
@@ -303,6 +320,7 @@ export default function ExecutionReport({
 		/>
 	) : (
 		<PlaywrightExecutionReport
+			historical={suiteStale}
 			report={runRecordId ? null : latest}
 			emptyMessage={expectedSuiteSnapshotId === undefined ? undefined : "No Playwright execution report matches this saved suite."}
 		/>

@@ -4650,18 +4650,24 @@ export default function App() {
 		setIsAppMenuOpen(true);
 		window.requestAnimationFrame(() => appMenuHeaderRef.current?.querySelector("nav a[href]")?.focus());
 	};
-	const suiteQualitySummary = currentSuiteSnapshotId ? (
-		<SuiteQualitySummary
-			snapshotId={currentSuiteSnapshotId}
-			quality={suiteQuality}
-			sourceStale={testCaseStageState.stale}
-			designDeliveryEnabled={currentProject?.design_delivery_enabled}
-			reviewedDesignAvailable={reviewedDesignAvailable}
-			targetReadiness={targetReadiness}
-			executionRun={exactSuiteRun}
-			compact={compactReviewStatus}
-		/>
-	) : null;
+	const renderSuiteQuality = (executionRun = exactSuiteRun) =>
+		currentSuiteSnapshotId ? (
+			<SuiteQualitySummary
+				projectId={currentProjectId}
+				navigate={navigate}
+				cases={savedSuite.payload?.test_cases || []}
+				declaredSetup={declaredBrowserSetup}
+				executionStale={projectStageState.execution?.stale}
+				snapshotId={currentSuiteSnapshotId}
+				quality={suiteQuality}
+				sourceStale={savedSuiteSourcesStale}
+				designDeliveryEnabled={currentProject?.design_delivery_enabled}
+				reviewedDesignAvailable={reviewedDesignAvailable}
+				targetReadiness={targetReadiness}
+				executionRun={executionRun}
+				compact={compactReviewStatus}
+			/>
+		) : null;
 	const exportReviewApproved = Boolean(
 		exportDraftRequiredFor !== exportEvidenceKey &&
 		!savedSuiteExportBlocker &&
@@ -6856,7 +6862,7 @@ export default function App() {
 											{reviewFindingsRequest.length > 0 && !viewingQueuedFindings && (
 												<p role="status">The saved suite for this findings link is no longer current.</p>
 											)}
-											{suiteQualitySummary}
+											{renderSuiteQuality()}
 											<ScopedImpactStatus
 												application={scopedImpact}
 												projectId={currentProjectId}
@@ -7395,7 +7401,7 @@ export default function App() {
 											testCaseReview={testCaseReview}
 											executionRunResult={PROJECT_WORKSPACES_V2 ? exactSuiteRun : executionRunResult}
 											currentSuiteSnapshotId={PROJECT_WORKSPACES_V2 ? currentSuiteSnapshotId || "" : undefined}
-											suiteQualitySummary={suiteQualitySummary}
+											renderSuiteQuality={renderSuiteQuality}
 											declaredSetup={declaredBrowserSetup}
 											reviewedDesignAvailable={reviewedDesignAvailable}
 											currentProject={currentProject}
