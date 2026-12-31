@@ -425,9 +425,19 @@ const exactReport = (page) => page.getByRole("link", { name: "Open saved report 
 
 async function expectReceipt(page, message, sourceRevision) {
 	const receipt = page.getByRole("status", { name: "Export receipt", exact: true });
+	await expect(receipt).toHaveCount(1);
 	await expect(receipt.getByText(message, { exact: true })).toBeVisible();
 	await expect(receipt.getByText(`Source project revision ${sourceRevision}`, { exact: true })).toBeVisible();
 	await expect(exactReport(page)).toHaveAttribute("href", `${root}/${v2 ? "deliver" : "reports"}?report=${reportId}`);
+	return receipt;
+}
+
+async function expectFocusedReceipt(page, message, sourceRevision) {
+	const receipt = await expectReceipt(page, message, sourceRevision);
+	await expect(page.getByText(message, { exact: true })).toHaveCount(1);
+	await expect(receipt).toBeInViewport({ ratio: 1 });
+	await expect(exactReport(page)).toBeFocused();
+	await expect(exactReport(page)).toBeInViewport({ ratio: 1 });
 }
 
 test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspace-only" }, () => {
@@ -910,54 +920,82 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		expect(errors).toEqual([]);
 	});
 
-	test("links a completed download to its own saved file after a newer publication", async ({ page }, testInfo) => {
-		const { writes, reportReads, errors, testCase, exportRequests, project } = await setup(page, { supersedeExport: true });
-		const sourceRevision = project.current_revision;
-		const releaseProjectRead = createDeferred();
-		let waitingForProjectRead = false;
-		await page.route(`**${root}`, async (route) => {
-			if (exportRequests.length) {
-				waitingForProjectRead = true;
-				await releaseProjectRead.promise;
+	for (const { width, height, draft, input } of [
+		{ width: 1280, height: 720, draft: false, input: "keyboard" },
+		{ width: 1280, height: 720, draft: true, input: "pointer" },
+		{ width: 390, height: 740, draft: false, input: "pointer" },
+		{ width: 390, height: 740, draft: true, input: "keyboard" },
+	]) {
+		const kind = draft ? "Draft" : "Reviewed design";
+		test(`${kind} JSON via ${input} at ${width}×${height} keeps its receipt visible and focused after a newer publication`, async ({
+			page,
+		}, testInfo) => {
+			const { writes, reportReads, errors, testCase, exportRequests, project } = await setup(page, {
+				supersedeExport: true,
+				suiteHumanReview: draft ? "current" : undefined,
+			});
+			const sourceRevision = project.current_revision;
+			const releaseProjectRead = createDeferred();
+			let waitingForProjectRead = false;
+			await page.route(`**${root}`, async (route) => {
+				if (exportRequests.length) {
+					waitingForProjectRead = true;
+					await releaseProjectRead.promise;
+				}
+				await route.fallback();
+			});
+			await page.setViewportSize({ width, height });
+			await page.goto(`${root}/deliver`);
+			const json = draft ? draftJson(page) : exportDesign(page);
+			if (draft) {
+				await page.getByRole("checkbox", { name: "Export draft anyway", exact: true }).check();
+				await page.getByRole("textbox", { name: "Reason for exporting this draft", exact: true }).fill("Review the checkout changes.");
 			}
-			await route.fallback();
+			await json.scrollIntoViewIfNeeded();
+			await expect(json).toBeInViewport({ ratio: 1 });
+			const downloadEvent = page.waitForEvent("download");
+			if (input === "keyboard") await json.press("Enter");
+			else await json.click();
+			const download = await downloadEvent;
+			const file = JSON.parse(await readFile(await download.path(), "utf8"));
+			expect(file.test_cases[0].steps).toEqual(testCase.steps);
+			const message = `${kind} exported as JSON`;
+			try {
+				await expect.poll(() => waitingForProjectRead).toBe(true);
+				await expectFocusedReceipt(page, message, sourceRevision);
+			} finally {
+				releaseProjectRead.resolve();
+			}
+			await expect(page.getByRole("link", { name: "Open latest saved file report", exact: true })).toHaveAttribute(
+				"href",
+				`${root}/deliver?report=${newerReportId}`
+			);
+			expect(exportRequests).toHaveLength(1);
+			expect(exportRequests[0].body).toMatchObject({
+				...(draft ? { draft_override_requested: true } : { delivery_intent: "reviewed_design" }),
+				base_project_revision: sourceRevision,
+			});
+			await expectFocusedReceipt(page, message, sourceRevision);
+			await expect(page).toHaveURL(`${root}/deliver`);
+			expect(reportReads).toEqual([]);
+			await expectNoDocumentOverflow(page);
+			await page.screenshot({ path: testInfo.outputPath("exact-download-report-link.png") });
+			await page.keyboard.press("Enter");
+			await expect(page).toHaveURL(`${root}/deliver?report=${reportId}`);
+			const report = page.getByRole("region", { name: "Saved file report", exact: true });
+			await expect(report).toContainText(reportId);
+			await expect(report).toContainText("Historical");
+			await expect(report).toContainText(kind);
+			await expect(report).toContainText(new RegExp(`Project revision\\s*${sourceRevision + 1}(?!\\d)`));
+			await expect(report).toContainText("JSON");
+			await report.getByText("Original saved cases", { exact: true }).press("Enter");
+			await expect(report).toContainText(testCase.artifact_version_id);
+			await page.screenshot({ path: testInfo.outputPath("exact-download-saved-report.png") });
+			expect(reportReads).toEqual([reportId]);
+			expect(writes).toEqual(["POST /export/json"]);
+			expect(errors).toEqual([]);
 		});
-		await page.setViewportSize({ width: 1366, height: 900 });
-		await page.goto(`${root}/deliver`);
-		const downloadEvent = page.waitForEvent("download");
-		await exportDesign(page).press("Enter");
-		const download = await downloadEvent;
-		const file = JSON.parse(await readFile(await download.path(), "utf8"));
-		expect(file.test_cases[0].steps).toEqual(testCase.steps);
-		await expect.poll(() => waitingForProjectRead).toBe(true);
-		const downloadedReport = page.getByRole("link", { name: "Open saved report for this download", exact: true });
-		await expect(downloadedReport).toHaveAttribute("href", `${root}/deliver?report=${reportId}`, { timeout: 4000 });
-		releaseProjectRead.resolve();
-		await expect(page.getByRole("link", { name: "Open latest saved file report", exact: true })).toHaveAttribute(
-			"href",
-			`${root}/deliver?report=${newerReportId}`
-		);
-		expect(exportRequests[0].body).toMatchObject({ delivery_intent: "reviewed_design", base_project_revision: sourceRevision });
-		await expectReceipt(page, "Reviewed design exported as JSON", sourceRevision);
-		await expect(downloadedReport).toBeInViewport();
-		await expect(page).toHaveURL(`${root}/deliver`);
-		expect(reportReads).toEqual([]);
-		await expectNoDocumentOverflow(page);
-		await page.screenshot({ path: testInfo.outputPath("exact-download-report-link.png") });
-		await downloadedReport.press("Enter");
-		const report = page.getByRole("region", { name: "Saved file report", exact: true });
-		await expect(report).toContainText(reportId);
-		await expect(report).toContainText("Historical");
-		await expect(report).toContainText("Reviewed design");
-		await expect(report).toContainText(new RegExp(`Project revision\\s*${sourceRevision + 1}(?!\\d)`));
-		await expect(report).toContainText("JSON");
-		await report.getByText("Original saved cases", { exact: true }).press("Enter");
-		await expect(report).toContainText(testCase.artifact_version_id);
-		await page.screenshot({ path: testInfo.outputPath("exact-download-saved-report.png") });
-		expect(reportReads).toEqual([reportId]);
-		expect(writes).toEqual(["POST /export/json"]);
-		expect(errors).toEqual([]);
-	});
+	}
 
 	test("opens declared setup and returns from exact failed-run findings without dispatch", async ({ page }, testInfo) => {
 		const { errors, exportRequests, writes, historicalRun, executionReads } = await setup(page);

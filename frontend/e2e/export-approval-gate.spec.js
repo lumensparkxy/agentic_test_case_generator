@@ -286,6 +286,8 @@ test.describe("Export approval gate", () => {
 			const receipt = page.getByRole("status", { name: "Export receipt" });
 			await expect(receipt).toContainText(`Draft exported as ${label.split(" ")[0]}`);
 			await expect(receipt).toContainText(`Source project revision ${exportPayload.base_project_revision}`);
+			await expect(receipt).toBeInViewport({ ratio: 1 });
+			await expect(page.getByRole("link", { name: "Open saved report for this download" })).toHaveCount(0);
 			expect(exportPayload.draft_override_requested).toBe(true);
 			expect(exportPayload.draft_override_reason).toContain("Stakeholder review requested");
 			await expect(button).toBeEnabled();
@@ -453,6 +455,10 @@ for (const reviewState of ["approved", "unavailable", "incomplete", "server-reje
 			document.audit_metadata.is_draft ? "Draft exported as JSON" : "Approved suite exported as JSON"
 		);
 		await expect(confirmation).toContainText("Source project revision 7");
+		await expect(confirmation).toBeInViewport({ ratio: 1 });
+		expect(
+			await confirmation.evaluate((status) => document.activeElement.contains(status) && document.activeElement !== document.body)
+		).toBe(true);
 		if (losesDelivery) {
 			expect(attempts[0].id).toBeTruthy();
 			expect(attempts).toEqual(Array(3).fill(attempts[0]));
