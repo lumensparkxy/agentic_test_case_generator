@@ -48,13 +48,30 @@ export default function ContextInputsPanel({
 			{contextDraft && (
 				<>
 					{contextDraft.error && <p role="alert">{contextDraft.error}</p>}
-					{contextDraftChanged && (
+					{contextDraftChanged && !hasContextInputs && (
+						<>
+							<p role="status">Empty context cannot be saved. Clearing the fields leaves any saved context unchanged.</p>
+							<Button
+								variant="secondary"
+								disabled={isAnalyzingContext}
+								onClick={() => contextDraft.clear({ matches: (value) => JSON.stringify(value) === JSON.stringify(contextDraft.value) })}
+							>
+								{enrichedContext ? "Restore saved context" : "Discard empty draft"}
+							</Button>
+						</>
+					)}
+					{contextDraftChanged && hasContextInputs && (
 						<p role="status">
 							{contextDraft.error ? "Unsaved context in this tab." : "Unsaved context on this device."} Analyze Context to save it to the
 							project.
 						</p>
 					)}
-					{contextStale && <p role="status">Saved context is stale. Analyze Context against the current requirements.</p>}
+					{contextStale && (
+						<p role="status">
+							Saved context is stale.{" "}
+							{hasContextInputs ? "Analyze Context against the current requirements." : "Add or restore inputs to refresh it."}
+						</p>
+					)}
 					{contextSaveBlocked && <p>Finish or cancel the source comparison before saving context.</p>}
 					{contextDraft.stale && (
 						<Disclosure className="draft-recovery-notice">
@@ -122,7 +139,11 @@ export default function ContextInputsPanel({
 			<div className="context-notes">
 				<Field
 					label="Context notes"
-					hint="Describe business rules, roles, test data, and assumptions. Notes can be saved without links. Select Analyze Context to save."
+					hint={
+						contextDraft && !hasContextInputs
+							? "Add notes or a link to enable Analyze Context."
+							: "Describe business rules, roles, test data, and assumptions. Notes can be saved without links. Select Analyze Context to save."
+					}
 				>
 					<Textarea rows={8} value={contextNotes} onChange={(e) => setContextNotes(e.target.value)} disabled={isAnalyzingContext} />
 				</Field>

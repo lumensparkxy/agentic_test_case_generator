@@ -57,7 +57,11 @@ export default function useReviewDraft({ identity, projectId, snapshotId, name, 
 				};
 				if (key) {
 					// A resolved tab should not adopt another tab's shared fallback on reload.
-					if (perTab) clearMatching(sessionStorage, key, "null");
+					if (perTab) {
+						// A new tab may have loaded only the shared recovery copy.
+						if (sessionStorage.getItem(key) === null) sessionStorage.setItem(key, "null");
+						else clearMatching(sessionStorage, key, "null");
+					}
 					clearMatching(localStorage, key);
 					clearMatching(localStorage, `${key}:previous`);
 				}
