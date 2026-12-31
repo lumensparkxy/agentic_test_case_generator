@@ -39,6 +39,7 @@ export default function ExportPanel({
 	authActionDisabled,
 	exportToFormat,
 	exportResult,
+	suiteChangedAfterDownload,
 	exportError,
 	goPrev,
 	backToTestsPath,
@@ -92,6 +93,14 @@ export default function ExportPanel({
 			{download && (
 				<div className="workflow-result-notice success" role="status">
 					<p>{download.message}</p>
+					{suiteChangedAfterDownload && (
+						<>
+							<p>The saved test suite changed after this download.</p>
+							<RouteLink to={backToTestsPath} navigate={navigate}>
+								Open Generated Test Cases before exporting again
+							</RouteLink>
+						</>
+					)}
 					{download.reportId && (
 						<RouteLink to={buildSavedFileReportPath(projectId, download.reportId)} navigate={navigate}>
 							Open saved report for this download

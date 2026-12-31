@@ -5,6 +5,7 @@ import { Dialog } from "../ui/dialog";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown, FolderOpen, LogOut, Plus, RefreshCw, Settings, UserRound, X } from "lucide-react";
 
+import { MAX_PROJECT_NAME_LENGTH } from "../workspace/workspacePresentation";
 import AuthProviderIcon from "../auth/AuthProviderIcon";
 
 function StatusUsagePills({ billingStatusItems, statusUsageItems, isUsageLoading, isBillingLoading }) {
@@ -275,6 +276,14 @@ function ProjectMenu({
 	const menuRef = useRef(null);
 	const dialogRef = useRef(null);
 	const triggerRef = useRef(null);
+	const nameRef = useRef(null);
+	const [createError, setCreateError] = useState("");
+	const name = newProjectName.trim();
+	const tooLong = Array.from(name).length > MAX_PROJECT_NAME_LENGTH;
+	const nameError = tooLong ? `Use ${MAX_PROJECT_NAME_LENGTH} characters or fewer.` : createError;
+	useEffect(() => {
+		if (isOpen && createError && !isCreatingProject) nameRef.current?.focus();
+	}, [isOpen, createError, isCreatingProject]);
 	const selectedProjectId = currentProject?.project_id || "";
 	const isDisabled = authActionDisabled || isLoadingProjects || isOpeningProject;
 	const triggerText = currentProject?.name || "Select project";
@@ -322,9 +331,13 @@ function ProjectMenu({
 
 	const handleCreateProject = async (event) => {
 		event.preventDefault();
-		const createdProject = await onCreateProject();
-		if (createdProject) {
-			setIsOpen(false);
+		if (!name || tooLong || isCreatingProject || authActionDisabled) return;
+		setCreateError("");
+		try {
+			const createdProject = await onCreateProject(name, { throwOnError: true });
+			if (createdProject) setIsOpen(false);
+		} catch (error) {
+			if (error?.name !== "AbortError") setCreateError(error.message || "Could not create the project. Try again.");
 		}
 	};
 
@@ -425,18 +438,29 @@ function ProjectMenu({
 						<label htmlFor="command-project-create-name">New project</label>
 						<div className="command-project-create-row">
 							<Input
+								ref={nameRef}
 								id="command-project-create-name"
+								aria-invalid={tooLong || undefined}
+								aria-describedby={nameError ? "command-project-create-error" : undefined}
 								type="text"
 								value={newProjectName}
-								onChange={(event) => setNewProjectName(event.target.value)}
+								onChange={(event) => {
+									setNewProjectName(event.target.value);
+									setCreateError("");
+								}}
 								placeholder="New QA project name"
 								disabled={authActionDisabled || isCreatingProject}
 							/>
-							<Button type="submit" disabled={authActionDisabled || isCreatingProject || !newProjectName.trim()}>
+							<Button type="submit" disabled={authActionDisabled || isCreatingProject || !name || tooLong}>
 								<Plus aria-hidden="true" size={16} strokeWidth={2.2} />
 								{isCreatingProject ? "Creating" : "New Project"}
 							</Button>
 						</div>
+						{nameError && (
+							<p id="command-project-create-error" role="alert">
+								{nameError}
+							</p>
+						)}
 					</form>
 				</Dialog>
 			)}
