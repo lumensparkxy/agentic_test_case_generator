@@ -249,21 +249,27 @@ test("keeps compact workspace controls open when Escape closes a nested control"
 	await expect(page.getByRole("button", { name: /^Close workspace controls$/i })).toHaveAttribute("aria-expanded", "true");
 });
 
-test("opens Settings from both compact desktop entry points", async ({ page }) => {
-	await openSurface(page, "project Overview", 1440);
-
-	await page.getByRole("button", { name: /^Open settings$/i }).click();
-	await expect(page.getByRole("dialog", { name: /^Settings$/i })).toBeVisible();
-	await page.getByRole("button", { name: /^Close settings dialog$/i }).click();
-
-	const accountTrigger = page.getByRole("button", { name: /^Open account menu/i });
-	await accountTrigger.click();
-	await page
-		.getByRole("menu", { name: /^Account menu$/i })
-		.getByRole("menuitem", { name: /^Settings$/i })
-		.click();
-	await expect(page.getByRole("dialog", { name: /^Settings$/i })).toBeVisible();
-});
+for (const width of [390, 1440]) {
+	test(`closing Settings restores the direct or account trigger at ${width}px`, async ({ page }) => {
+		await openSurface(page, "project Overview", width);
+		if (width === 390) await page.getByRole("button", { name: "Open workspace controls" }).click();
+		const direct = page.getByRole("button", { name: /^Open settings$/i });
+		const account = page.getByRole("button", { name: /^Open account menu/i });
+		const dialog = page.getByRole("dialog", { name: "Settings" });
+		for (const trigger of [direct, account]) {
+			for (const escape of [true, false]) {
+				await trigger.press("Enter");
+				if (trigger === account) await page.getByRole("menuitem", { name: "Settings", exact: true }).press("Enter");
+				const close = dialog.getByRole("button", { name: "Close settings dialog" });
+				await expect(close).toBeFocused({ timeout: 3000 });
+				if (escape) await page.keyboard.press("Escape");
+				else await close.click();
+				await expect(dialog).toHaveCount(0);
+				await expect(trigger).toBeFocused({ timeout: 3000 });
+			}
+		}
+	});
+}
 
 test("publishes async status politely and exposes blocking workspace failures as alerts", async ({ page }) => {
 	await installWorkspaceApi(page, { summary: workspaceSummaryFixture() });

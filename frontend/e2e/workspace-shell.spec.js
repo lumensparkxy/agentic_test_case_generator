@@ -134,6 +134,24 @@ async function expectHistoricalCase(page, lookups) {
 test.describe("Opt-in project workspaces", { tag: "@workspace-only" }, () => {
 	test.skip(!v2, "Requires VITE_PROJECT_WORKSPACES_V2=true on the frontend");
 
+	test("Deliver and Browser tests expose a single application banner with distinct navigation landmarks", async ({ page }) => {
+		const { writes, errors } = await setup(page);
+		await page.goto(projectPath("deliver"));
+		const banner = page.getByRole("banner");
+		for (const name of ["Export", "Browser tests"]) {
+			if (name !== "Export") await section(page, name).press("Enter");
+			await expectDeliverSection(page, name);
+			await expect(banner).toHaveCount(1);
+			await expect(banner.getByRole("navigation", { name: "Global navigation" })).toBeVisible();
+			await expect(primary(page)).toHaveCount(1);
+			await expect(sections(page)).toHaveCount(1);
+			const { violations } = await new AxeBuilder({ page }).withRules(["landmark-no-duplicate-banner", "landmark-unique"]).analyze();
+			expect(violations).toEqual([]);
+		}
+		expect(writes).toEqual([]);
+		expect(errors).toEqual([]);
+	});
+
 	test("collapses the app menu while preserving the selected artifact and keyboard navigation", async ({ page }, testInfo) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const { writes, errors } = await setup(page, 200);
@@ -146,6 +164,7 @@ test.describe("Opt-in project workspaces", { tag: "@workspace-only" }, () => {
 		const search = page.getByRole("searchbox", { name: "Search test cases", exact: true });
 		await expect(menu).toHaveAttribute("aria-expanded", "false");
 		await expect(navigation).toBeHidden();
+		await expect(page.getByRole("banner")).toHaveCount(1);
 		await search.fill("Checkout 200");
 		await page.getByRole("button", { name: "TC-200 Checkout 200", exact: true }).press("Enter");
 		await expect(reader).toContainText("Receipt 200 appears");
@@ -157,6 +176,7 @@ test.describe("Opt-in project workspaces", { tag: "@workspace-only" }, () => {
 		await page.screenshot({ path: testInfo.outputPath("review-app-menu-collapsed.png") });
 		await menu.press("Enter");
 		const hideMenu = page.getByRole("button", { name: "Hide app menu", exact: true });
+		await expect(page.getByRole("banner")).toHaveCount(1);
 		await expect(hideMenu).toHaveAttribute("aria-expanded", "true");
 		await expect(home).toBeFocused({ timeout: 3000 });
 		await page.keyboard.press("Tab");

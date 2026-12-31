@@ -8,7 +8,7 @@ export default function ProjectWorkspaceNavigation({ route, navigate, counts, re
 	const activeWorkspace = PROJECT_WORKSPACES.find(({ id }) => id === workspace);
 
 	return (
-		<header className="project-workspace-navigation">
+		<div className="project-workspace-navigation" role={appMenu && !appMenu.open ? "banner" : undefined}>
 			<nav aria-label="Project workspaces">
 				<ul className="global-navigation-list">
 					{PROJECT_WORKSPACES.map(({ id, label }) => (
@@ -79,6 +79,6 @@ export default function ProjectWorkspaceNavigation({ route, navigate, counts, re
 					Project status
 				</RouteLink>
 			</div>
-		</header>
+		</div>
 	);
 }

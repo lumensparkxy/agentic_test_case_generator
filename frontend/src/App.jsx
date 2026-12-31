@@ -885,6 +885,7 @@ export default function App() {
 			? `${contextSnapshot?.snapshot_id || "empty"}:${projectStageState.requirements?.current_snapshot_id || "empty"}`
 			: contextSnapshot?.snapshot_id || "empty",
 		name: "context-inputs",
+		perTab: true,
 		initialValue: savedContextForm,
 	});
 	const contextDraftChanged = JSON.stringify(contextDraft.value) !== JSON.stringify(savedContextForm);
@@ -2086,15 +2087,44 @@ export default function App() {
 		return () => window.cancelAnimationFrame(focusFrame);
 	}, [focusPendingRoute, location.pathname, projectRouteStatus, route.kind, routeFocusKey]);
 
+	const hydrateSavedSuite = (project) => {
+		const snapshots = project?.current_snapshots || {};
+		const useCasePayload = snapshots.use_cases?.payload || null;
+		const impactPayload = snapshots.impact_analysis?.payload || null;
+		const testCasePayload = snapshots.test_cases?.payload || null;
+		const generationPayload = testCasePayload || {};
+		const useCases = useCasePayload || generationPayload;
+		const hydratedTestCaseDiagnostics = generationPayload.workflow_diagnostics || useCases.workflow_diagnostics || null;
+		const hydratedGenerationPayload = {
+			...generationPayload,
+			coverage_metrics: generationPayload.coverage_metrics || null,
+			workflow_diagnostics: hydratedTestCaseDiagnostics,
+		};
+		setRequirementAnalysis(useCases.requirement_analysis || []);
+		setCoveragePlan(useCases.coverage_plan || []);
+		setCoverageMetrics(hydratedGenerationPayload.coverage_metrics);
+		setTestCases(generationPayload.test_cases || []);
+		setGenerationTasks(generationPayload.generation_tasks || []);
+		setTestCaseReview(generationPayload.review || null);
+		setSubstantiveAssessment(generationPayload.substantive_assessment || null);
+		setTestCaseWorkflowDiagnostics(hydratedTestCaseDiagnostics);
+		setAppliedTestCaseWorkflowSettings(generationPayload.workflow_settings || useCases.workflow_settings || null);
+		setTestCaseIterationHistory(generationPayload.iteration_history || []);
+		setImpactAnalysis(impactPayload || generationPayload.impact_analysis || null);
+		const keepsPriorityCase =
+			priorityCase && project?.project_id === currentProjectId && snapshots.test_cases?.snapshot_id === savedSuite?.snapshot_id;
+		if (!keepsPriorityCase && !isTraceabilityReturn(project?.project_id, snapshots.test_cases?.snapshot_id)) {
+			setDefaultGenerateResultTab(chooseGenerateResultTab(hydratedGenerationPayload));
+		}
+		resetExportWorkflowState();
+	};
+
 	const hydrateProjectWorkflow = (project) => {
 		invalidateExecutionPreviewRequest();
 		invalidateExecutionRunRequest();
 		const snapshots = project?.current_snapshots || {};
 		const requirementPayload = snapshots.requirements?.payload || null;
 		const contextPayload = snapshots.context?.payload || null;
-		const useCasePayload = snapshots.use_cases?.payload || null;
-		const impactPayload = snapshots.impact_analysis?.payload || null;
-		const testCasePayload = snapshots.test_cases?.payload || null;
 		const executionSnapshot = snapshots.execution || null;
 		const executionPayload = executionSnapshot?.payload || null;
 
@@ -2131,31 +2161,7 @@ export default function App() {
 			resetContextAnalysis();
 		}
 
-		const generationPayload = testCasePayload || {};
-		const useCases = useCasePayload || generationPayload;
-		const hydratedTestCaseDiagnostics = generationPayload.workflow_diagnostics || useCases.workflow_diagnostics || null;
-		const hydratedGenerationPayload = {
-			...generationPayload,
-			coverage_metrics: generationPayload.coverage_metrics || null,
-			workflow_diagnostics: hydratedTestCaseDiagnostics,
-		};
-		setRequirementAnalysis(useCases.requirement_analysis || []);
-		setCoveragePlan(useCases.coverage_plan || []);
-		setCoverageMetrics(hydratedGenerationPayload.coverage_metrics);
-		setTestCases(generationPayload.test_cases || []);
-		setGenerationTasks(generationPayload.generation_tasks || []);
-		setTestCaseReview(generationPayload.review || null);
-		setSubstantiveAssessment(generationPayload.substantive_assessment || null);
-		setTestCaseWorkflowDiagnostics(hydratedTestCaseDiagnostics);
-		setAppliedTestCaseWorkflowSettings(generationPayload.workflow_settings || useCases.workflow_settings || null);
-		setTestCaseIterationHistory(generationPayload.iteration_history || []);
-		setImpactAnalysis(impactPayload || generationPayload.impact_analysis || null);
-		const keepsPriorityCase =
-			priorityCase && project?.project_id === currentProjectId && snapshots.test_cases?.snapshot_id === savedSuite?.snapshot_id;
-		if (!keepsPriorityCase && !isTraceabilityReturn(project?.project_id, snapshots.test_cases?.snapshot_id)) {
-			setDefaultGenerateResultTab(chooseGenerateResultTab(hydratedGenerationPayload));
-		}
-		resetExportWorkflowState();
+		hydrateSavedSuite(project);
 		setExportResult(null);
 		setExportError("");
 
@@ -2358,7 +2364,10 @@ export default function App() {
 			}
 			recordProjectRevision(projectId, data.current_revision);
 			setCurrentProject(data || null);
-			if (hydrate && data && (hydrate !== "if-changed" || data.current_revision !== currentProject?.current_revision)) {
+			if (hydrate === "after-export") {
+				// Report-only revisions must preserve the receipt and any unrelated edits.
+				if (data.current_snapshots?.test_cases?.snapshot_id !== savedSuite?.snapshot_id) hydrateSavedSuite(data);
+			} else if (hydrate && (hydrate !== "if-changed" || data.current_revision !== currentProject?.current_revision)) {
 				hydrateProjectWorkflow(data);
 			}
 			if (data?.project_id) {
@@ -3125,8 +3134,7 @@ export default function App() {
 
 	const saveJiraConnection = async () => {
 		if (!jiraConnectionForm.baseUrl.trim() || !jiraConnectionForm.email.trim() || !jiraConnectionForm.apiToken.trim()) {
-			setStatus("Enter your JIRA Cloud URL, email, and API token before connecting.");
-			return;
+			return "Enter your JIRA Cloud URL, email, and API token before connecting.";
 		}
 		setIsSavingJiraConnection(true);
 		setStatus("Connecting to JIRA Cloud...");
@@ -3140,10 +3148,7 @@ export default function App() {
 					api_token: jiraConnectionForm.apiToken,
 				}),
 			});
-			if (!res.ok) {
-				const errorMessage = await parseApiError(res, "Failed to connect to JIRA");
-				throw new Error(errorMessage);
-			}
+			if (!res.ok) return "Could not connect to JIRA. Check your Cloud URL, email and API token and try again.";
 			const data = await res.json();
 			setJiraConnectionStatus(data || EMPTY_JIRA_CONNECTION_STATUS);
 			setJiraConnectionForm(buildJiraConnectionForm(data?.connection, currentUser));
@@ -3160,8 +3165,8 @@ export default function App() {
 					? `Connected to JIRA Cloud as ${connectedAs}. Loaded ${projects.length} JIRA project${projects.length === 1 ? "" : "s"}.`
 					: `Connected to JIRA Cloud as ${connectedAs}, but JIRA returned no browseable projects. If you expected to see a project like TheONE, check that this user has Browse Projects access.`
 			);
-		} catch (error) {
-			setStatus(`JIRA connection failed: ${error.message}`);
+		} catch {
+			return "Could not confirm the JIRA connection. Check your network and try again.";
 		} finally {
 			setIsSavingJiraConnection(false);
 		}
@@ -3194,8 +3199,7 @@ export default function App() {
 
 	const saveAzureDevOpsConnection = async () => {
 		if (!azureDevOpsConnectionForm.organizationUrl.trim() || !azureDevOpsConnectionForm.personalAccessToken.trim()) {
-			setStatus("Enter your Azure DevOps organization/project URL and PAT before connecting.");
-			return;
+			return "Enter your Azure DevOps organization/project URL and PAT before connecting.";
 		}
 		setIsSavingAzureDevOpsConnection(true);
 		setStatus("Connecting to Azure DevOps...");
@@ -3209,10 +3213,7 @@ export default function App() {
 					account_email: azureDevOpsConnectionForm.accountEmail.trim() || currentUser?.email || null,
 				}),
 			});
-			if (!res.ok) {
-				const errorMessage = await parseApiError(res, "Failed to connect to Azure DevOps");
-				throw new Error(errorMessage);
-			}
+			if (!res.ok) return "Could not connect to Azure DevOps. Check your organization URL and personal access token and try again.";
 			const data = await res.json();
 			setAzureDevOpsConnectionStatus(data || EMPTY_AZURE_DEVOPS_CONNECTION_STATUS);
 			setAzureDevOpsConnectionForm(buildAzureDevOpsConnectionForm(data?.connection, currentUser));
@@ -3231,8 +3232,8 @@ export default function App() {
 					? `Connected to Azure DevOps as ${connectedAs}. Loaded ${projects.length} project${projects.length === 1 ? "" : "s"}.`
 					: `Connected to Azure DevOps as ${connectedAs}, but no visible projects were returned.`
 			);
-		} catch (error) {
-			setStatus(`Azure DevOps connection failed: ${error.message}`);
+		} catch {
+			return "Could not confirm the Azure DevOps connection. Check your network and try again.";
 		} finally {
 			setIsSavingAzureDevOpsConnection(false);
 		}
@@ -4667,8 +4668,26 @@ export default function App() {
 		!savedSuiteSourcesStale && testCases.length > 0 && !exportReviewApproved && !reviewedDesignAvailable
 	);
 	const draftExportOverrideReasonProvided = draftExportOverrideReason.trim().length > 0;
+	const suiteChangedAfterDownload = Boolean(
+		PROJECT_WORKSPACES_V2 &&
+		exportResult?.projectId === currentProjectId &&
+		exportResult?.accountId === currentUser?.sub &&
+		currentSuiteSnapshotId &&
+		exportResult.displayedSuiteId !== currentSuiteSnapshotId
+	);
+	const readCurrentCase = useCallback(
+		(caseId) => {
+			if (repairReviewRoute) readSelectedRepairCase(caseId);
+			if (caseId && suiteChangedAfterDownload) {
+				setExportResult((receipt) => (receipt === exportResult ? { ...receipt, displayedSuiteId: currentSuiteSnapshotId } : receipt));
+			}
+		},
+		[repairReviewRoute, readSelectedRepairCase, suiteChangedAfterDownload, currentSuiteSnapshotId, exportResult]
+	);
 	const exportGateLocked =
-		savedSuiteSourcesStale || (exportRequiresOverride && (!draftExportOverrideRequested || !draftExportOverrideReasonProvided));
+		suiteChangedAfterDownload ||
+		savedSuiteSourcesStale ||
+		(exportRequiresOverride && (!draftExportOverrideRequested || !draftExportOverrideReasonProvided));
 
 	const exportToFormat = async (format) => {
 		if (exportGateLocked) {
@@ -4760,9 +4779,15 @@ export default function App() {
 			const message = reviewedDesignAvailable
 				? `Reviewed design exported as ${format.toUpperCase()}`
 				: `Exported to ${format.toUpperCase()} successfully`;
-			setExportResult({ message, reportId: file.reportId, projectId: operationScope.projectId, accountId: operationScope.userId });
+			setExportResult({
+				message,
+				reportId: file.reportId,
+				projectId: operationScope.projectId,
+				accountId: operationScope.userId,
+				displayedSuiteId: payload.source_snapshot_id,
+			});
 			setStatus(message);
-			await refreshCurrentProject({ hydrate: false, operationScope });
+			await refreshCurrentProject({ hydrate: "after-export", operationScope });
 		} catch (error) {
 			if (isProjectOperationCurrent(operationScope)) {
 				setExportError(`Export failed: ${error.message}`);
@@ -5077,7 +5102,10 @@ export default function App() {
 			}
 			if (!data) throw new Error("Context analysis could not be confirmed. Retry with the same inputs.");
 			clearAttempt();
-			if (PROJECT_WORKSPACES_V2) contextDraft.clear({ keepVisible: true });
+			if (PROJECT_WORKSPACES_V2) {
+				const submitted = JSON.stringify(contextDraft.value);
+				contextDraft.clear({ keepVisible: true, matches: (value) => JSON.stringify(value) === submitted });
+			}
 			setEnrichedContext(data);
 			setSelectedArtifactSourceIds((data.grounded_context?.artifact_sources || []).map((source) => source.id));
 			await refreshCurrentProject({ hydrate: false, operationScope });
@@ -6016,6 +6044,7 @@ export default function App() {
 															value={option.value}
 															checked={requirementSourceMode === option.value}
 															onChange={() => {
+																setFile(null);
 																setRequirementSourceMode(option.value);
 																imports.setExtractionError("");
 															}}
@@ -7202,7 +7231,7 @@ export default function App() {
 																					focusResultContent.current = true;
 																				}
 																	}
-																	onReadCase={repairReviewRoute ? readSelectedRepairCase : undefined}
+																	onReadCase={readCurrentCase}
 																	renderSelectedCaseRepair={(testCase, savedPath) =>
 																		repairReviewRoute &&
 																		repairSnapshotId &&
@@ -7373,6 +7402,7 @@ export default function App() {
 											authActionDisabled={authActionDisabled}
 											exportToFormat={exportToFormat}
 											exportResult={exportResult}
+											suiteChangedAfterDownload={suiteChangedAfterDownload}
 											exportError={exportError}
 											goPrev={goPrev}
 											backToTestsPath={PROJECT_WORKSPACES_V2 ? testsPath : ""}

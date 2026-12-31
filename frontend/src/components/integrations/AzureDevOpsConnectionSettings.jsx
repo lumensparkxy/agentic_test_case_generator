@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { Alert } from "../ui/surfaces";
 import { Field, Input, Button } from "../ui/controls";
 export default function AzureDevOpsConnectionSettings({
 	azureDevOpsConnected,
@@ -13,6 +15,11 @@ export default function AzureDevOpsConnectionSettings({
 	deleteStoredAzureDevOpsConnection,
 	isDeletingAzureDevOpsConnection,
 }) {
+	const [error, setError] = useState("");
+	const connect = async () => {
+		setError("");
+		setError((await saveAzureDevOpsConnection()) || "");
+	};
 	return (
 		<div className="jira-card settings-integration-card">
 			<div className="jira-card-header">
@@ -37,7 +44,7 @@ export default function AzureDevOpsConnectionSettings({
 				</div>
 			) : null}
 			{!azureDevOpsConnected ? (
-				<div className="panel-form two-cols jira-connection-form">
+				<div className="panel-form two-cols jira-connection-form" onChangeCapture={() => setError("")}>
 					<Field className="form-group">
 						<label>Azure DevOps organization or project URL</label>
 						<Input
@@ -69,10 +76,12 @@ export default function AzureDevOpsConnectionSettings({
 						</span>
 					</div>
 					<div className="panel-form button-row jira-connection-actions">
-						<Button
-							onClick={saveAzureDevOpsConnection}
-							disabled={authActionDisabled || isSavingAzureDevOpsConnection || isAzureDevOpsConnectionLoading}
-						>
+						{error && (
+							<Alert role="alert" tone="danger">
+								{error}
+							</Alert>
+						)}
+						<Button onClick={connect} disabled={authActionDisabled || isSavingAzureDevOpsConnection || isAzureDevOpsConnectionLoading}>
 							{isSavingAzureDevOpsConnection ? "⏳ Connecting..." : "Connect Azure DevOps"}
 						</Button>
 						{isAzureDevOpsConnectionLoading && <span className="helper-text">Refreshing Azure DevOps connection…</span>}
