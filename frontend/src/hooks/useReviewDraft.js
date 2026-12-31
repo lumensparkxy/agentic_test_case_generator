@@ -21,18 +21,20 @@ export default function useReviewDraft({ identity, projectId, snapshotId, name, 
 	const value = current ? current.value : loaded.record?.snapshotId === snapshotId ? loaded.record.value : initialValue;
 	const latest = useRef({ scope, value });
 	latest.current = { scope, value };
-	const write = (next, discard = false) => {
+	const write = (next, { discard = false, tabOnly = false } = {}) => {
 		const prior = latest.current.scope === scope ? latest.current.value : value;
 		const resolved = typeof next === "function" ? next(prior) : next;
 		latest.current = { scope, value: resolved };
 		let error = "";
 		try {
 			if (key) {
-				if (discard) localStorage.removeItem(`${key}:previous`);
-				else if (stale) localStorage.setItem(`${key}:previous`, JSON.stringify(stale));
 				const record = JSON.stringify({ snapshotId, value: resolved });
 				if (perTab) sessionStorage.setItem(key, record);
-				localStorage.setItem(key, record);
+				if (!tabOnly) {
+					if (discard) localStorage.removeItem(`${key}:previous`);
+					else if (stale) localStorage.setItem(`${key}:previous`, JSON.stringify(stale));
+					localStorage.setItem(key, record);
+				}
 			}
 		} catch {
 			error = "Local recovery is unavailable. Keep this tab open until you save your work.";
@@ -41,7 +43,9 @@ export default function useReviewDraft({ identity, projectId, snapshotId, name, 
 	};
 	return {
 		value,
-		setValue: write,
+		setValue: (next, discard = false) => write(next, { discard }),
+		// Changing the selection in one tab must not publish over another tab's unsent text.
+		setTabValue: (next) => write(next, { tabOnly: true }),
 		stale,
 		error: current?.error || loaded.error,
 		clear: ({ keepVisible = false, matches, retain } = {}) => {
