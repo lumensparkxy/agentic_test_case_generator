@@ -6,7 +6,9 @@ Azure DevOps are input adapters, not mutually exclusive project modes.
 ## Workflow
 
 1. Choose **Import requirements** to reopen setup in a project with saved requirements.
-   New projects open setup automatically. Extraction opens the pending comparison
+   New projects open setup automatically. Switching source modes clears the selected
+   file and keeps your pasted text. Choose a file again before parsing an upload.
+   Extraction opens the pending comparison
    and collapses the source form.
 2. Expand an incoming row to compare full text, inspect source evidence, or change
    the proposed decision. Exact matches preserve identity and review;

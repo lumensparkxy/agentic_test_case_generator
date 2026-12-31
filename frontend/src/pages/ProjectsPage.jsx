@@ -5,9 +5,7 @@ import { useMemo, useState } from "react";
 import { PROJECT_DESTINATIONS, buildProjectPath } from "../app/workflowRoutes";
 import { WorkspaceProjectsSection } from "../components/workspace/HomeWorkspaceSections";
 import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceSearch } from "../components/workspace/WorkspacePrimitives";
-import { matchesWorkspaceQuery, normalizeWorkspaceList } from "../components/workspace/workspacePresentation";
-
-const MAX_PROJECT_NAME_LENGTH = 160;
+import { matchesWorkspaceQuery, normalizeWorkspaceList, MAX_PROJECT_NAME_LENGTH } from "../components/workspace/workspacePresentation";
 
 export default function ProjectsPage({
 	projects = [],

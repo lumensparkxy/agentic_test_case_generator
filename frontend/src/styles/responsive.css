@@ -334,3 +334,36 @@
 		grid-template-columns: 1fr;
 	}
 }
+
+/* Keep space for a labeled field when the screen is short or zoomed. */
+@media (max-height: 540px) {
+	.settings-dialog-header {
+		align-items: center;
+		padding-block: 0.25rem;
+	}
+
+	.settings-dialog-header p {
+		display: none;
+	}
+
+	.settings-dialog-nav {
+		flex-direction: row;
+		padding-block: 0;
+		overflow-x: auto;
+		flex-shrink: 0;
+	}
+
+	.settings-dialog-nav .settings-nav-btn {
+		width: auto;
+		flex-shrink: 0;
+	}
+
+	.settings-dialog-body {
+		min-height: 10rem;
+		padding-block: 0.75rem;
+		overscroll-behavior: contain;
+	}
+}
+.settings-dialog-body input {
+	scroll-margin-block: 2.25rem 0.5rem;
+}

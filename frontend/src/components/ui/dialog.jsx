@@ -15,7 +15,25 @@ export function Dialog({ as: Element = "div", className = "", onClose, manageFoc
 				(element) => !element.disabled && element.tabIndex >= 0 && element.getClientRects().length
 			);
 		(initialFocusRef?.current || targets()[0] || node).focus();
+		// Disabling a focused submit button can send focus to the document body.
+		const recoverFocus = (event) => {
+			if (event.relatedTarget) return;
+			queueMicrotask(() => {
+				if (
+					node.isConnected &&
+					document.activeElement === document.body &&
+					(!event.target.isConnected || event.target.matches(":disabled"))
+				)
+					node.focus({ preventScroll: true });
+			});
+		};
 		const keydown = (event) => {
+			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey && !event.shiftKey) {
+				// Keep workspace search shortcuts from moving focus behind this modal.
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
 			if (event.key === "Escape" && closeRef.current) {
 				event.preventDefault();
 				event.stopPropagation();
@@ -36,8 +54,10 @@ export function Dialog({ as: Element = "div", className = "", onClose, manageFoc
 				first.focus();
 			}
 		};
+		node.addEventListener("focusout", recoverFocus);
 		node.addEventListener("keydown", keydown);
 		return () => {
+			node.removeEventListener("focusout", recoverFocus);
 			node.removeEventListener("keydown", keydown);
 			if (previous?.isConnected) previous.focus();
 		};
