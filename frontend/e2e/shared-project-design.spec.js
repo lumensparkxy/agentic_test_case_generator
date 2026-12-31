@@ -604,8 +604,31 @@ test("Test Cases keeps three result tabs and compact traceability rows", async (
 	await expect(table.getByRole("row").nth(1)).toContainText("Tests linked");
 	await expect(table.getByRole("row").nth(2)).toContainText("No linked tests");
 	await expect(table.getByRole("row").nth(2).getByRole("cell").last()).toHaveText("No linked tests");
-	for (const width of [1488, 390]) {
-		await page.setViewportSize({ width, height: 900 });
+	const region = page.getByRole("region", { name: "Requirement traceability table" });
+	for (const [width, height] of [
+		[1488, 900],
+		[320, 568],
+		[390, 844],
+	]) {
+		await page.setViewportSize({ width, height });
+		await region.focus();
+		await expect(region).toBeFocused();
+		expect(await region.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+		for (const [id, result] of [
+			["REQ-101", "Tests linked"],
+			["REQ-202", "No linked tests"],
+		]) {
+			const row = table.getByRole("row").filter({ has: page.getByRole("cell", { name: id, exact: true }) });
+			const identifier = row.getByRole("cell").first();
+			const status = row.getByRole("cell").last();
+			await row.scrollIntoViewIfNeeded();
+			await expect(status).toHaveText(result);
+			await expect(identifier).toBeInViewport({ ratio: 0.99 });
+			await expect(status).toBeInViewport({ ratio: 0.99 });
+			const bounds = await identifier.boundingBox();
+			expect(Math.abs((await status.boundingBox()).y - bounds.y)).toBeLessThan(bounds.height);
+		}
+		await page.screenshot({ path: test.info().outputPath(`traceability-${width}.png`) });
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 	}
 	await tabs.getByRole("tab", { name: /^Traceability Matrix/ }).focus();
