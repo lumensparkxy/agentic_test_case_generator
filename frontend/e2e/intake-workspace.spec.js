@@ -314,6 +314,49 @@ async function compareUploadedSource(page) {
 	await expect(heading(page, "Compare incoming requirements")).toBeFocused();
 }
 
+test("returning from Context requires an explicit file selection before parsing", async ({ page }) => {
+	const { getProject, writes, errors } = await fixture(page, { existing: true });
+	const baseline = getProject();
+	const workspaces = process.env.E2E_PROJECT_WORKSPACES_V2 === "true";
+	const path = `${root}/${workspaces ? "inputs" : "requirements"}`;
+	await page.goto(path);
+	const toggle = button(page, "Import requirements");
+	await toggle.click();
+	const input = page.getByLabel("Requirements file", { exact: true });
+	const parse = button(page, "Parse Requirements");
+	await input.setInputFiles({ name: "old.md", mimeType: "text/markdown", buffer: Buffer.from("Superseded rules") });
+	await expect(parse).toBeEnabled();
+	const sections = page.getByRole("navigation", { name: "Workspace sections" });
+	if (workspaces) await sections.getByRole("link", { name: "Context", exact: true }).click();
+	else
+		await page
+			.getByRole("link", { name: /Context/ })
+			.first()
+			.click();
+	await expect(notesInput(page)).toBeVisible();
+	if (workspaces) await sections.getByRole("link", { name: "Sources", exact: true }).click();
+	else await page.goBack();
+	await expect(page).toHaveURL(path);
+	if (await toggle.isVisible()) await toggle.click();
+	await expect(input).toBeVisible();
+	await expect(input).toHaveValue("");
+	await expect(parse).toBeDisabled();
+	expect(writes).toEqual([]);
+
+	const request = page.waitForRequest("**/requirements/parse");
+	await compareUploadedSource(page);
+	const body = (await request).postData();
+	expect(body).toContain(uploadName);
+	expect(body).toContain(uploadText);
+	expect(body).not.toContain("Superseded rules");
+	expect(body).toContain(`name="project_id"\r\n\r\n${baseline.project_id}\r\n`);
+	expect(body).toContain(`name="base_project_revision"\r\n\r\n${baseline.current_revision}\r\n`);
+	await button(comparison(page), "Cancel import").click();
+	await expect(comparison(page)).toHaveCount(0);
+	expect(getProject()).toEqual(baseline);
+	expect(errors).toEqual([]);
+});
+
 test("changing source mode drops the old file and preserves the pasted draft", async ({ page }) => {
 	const { writes, errors } = await fixture(page, { existing: true });
 	await page.goto(`${root}/${process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "inputs" : "requirements"}`);
