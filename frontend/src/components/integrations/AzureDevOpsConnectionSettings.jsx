@@ -8,6 +8,7 @@ export default function AzureDevOpsConnectionSettings({
 	connect,
 	error,
 	clearError,
+	actionsRef,
 	authActionDisabled,
 	isSavingAzureDevOpsConnection,
 	isAzureDevOpsConnectionLoading,
@@ -71,7 +72,7 @@ export default function AzureDevOpsConnectionSettings({
 							API access.
 						</span>
 					</div>
-					<div className="panel-form button-row jira-connection-actions">
+					<div ref={actionsRef} className="panel-form button-row jira-connection-actions">
 						{error && (
 							<Alert role="alert" tone="danger">
 								{error}

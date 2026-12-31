@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { deferWorkspace } from "../../app/deferWorkspace";
 import { Dialog } from "../ui/dialog";
@@ -13,6 +13,13 @@ const KnowledgePanel = deferWorkspace(() => import("../knowledge/KnowledgePanel"
 function useConnectionFeedback(save) {
 	const [error, setError] = useState("");
 	const attempt = useRef(0);
+	const actionsRef = useRef(null);
+	useLayoutEffect(() => {
+		const actions = actionsRef.current;
+		if (error && actions?.contains(document.activeElement)) {
+			actions.scrollIntoView({ block: "nearest", inline: "nearest" });
+		}
+	}, [error]);
 	const clearError = () => {
 		attempt.current++;
 		setError("");
@@ -24,7 +31,7 @@ function useConnectionFeedback(save) {
 		// A correction while the request was pending supersedes its feedback.
 		if (current === attempt.current) setError(message || "");
 	};
-	return { error, clearError, connect };
+	return { error, clearError, connect, actionsRef };
 }
 
 export default function SettingsDialog({
