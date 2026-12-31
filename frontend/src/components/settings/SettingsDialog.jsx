@@ -58,6 +58,18 @@ export default function SettingsDialog({
 	jiraSettings,
 	azureDevOpsSettings,
 }) {
+	const tabsRef = useRef(null);
+	const [orientation, setOrientation] = useState("horizontal");
+	useLayoutEffect(() => {
+		const tabs = tabsRef.current;
+		if (!isOpen || !tabs) return;
+		// Short screens use a row even at narrow widths. Follow the rendered layout.
+		const syncOrientation = () => setOrientation(getComputedStyle(tabs).flexDirection === "column" ? "vertical" : "horizontal");
+		syncOrientation();
+		window.addEventListener("resize", syncOrientation);
+		return () => window.removeEventListener("resize", syncOrientation);
+	}, [isOpen]);
+
 	const jiraFeedback = useConnectionFeedback(jiraSettings.saveJiraConnection, jiraSettings.jiraConnectionForm, {
 		baseUrl: "Enter your JIRA base URL.",
 		email: "Enter your JIRA email.",
@@ -95,7 +107,7 @@ export default function SettingsDialog({
 						<X size={18} aria-hidden="true" />
 					</IconButton>
 				</div>
-				<TabList className="settings-dialog-nav" role="tablist" aria-label="Settings sections">
+				<TabList ref={tabsRef} className="settings-dialog-nav" aria-label="Settings sections" aria-orientation={orientation}>
 					<Tab
 						type="button"
 						id="settings-workflow-tab"

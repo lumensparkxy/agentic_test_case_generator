@@ -1,6 +1,6 @@
 import { Button } from "../components/ui/controls";
 import { SlidersHorizontal } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import GlobalNavigation from "./GlobalNavigation";
 
@@ -9,6 +9,7 @@ export default function GlobalAppShell({
 	navigate,
 	controls = null,
 	compactControls = false,
+	controlsDialogOpen = false,
 	headerCollapsed = false,
 	headerRef,
 	onDismissHeader,
@@ -18,8 +19,11 @@ export default function GlobalAppShell({
 	const controlsToggleRef = useRef(null);
 	const controlsId = "workspace-controls-panel";
 
+	// Keep the dialog's trigger available for focus return when the header becomes compact.
+	// Closing the dialog itself must leave the controls open.
+	const resetCompactControls = useEffectEvent(() => setAreControlsOpen(controlsDialogOpen));
 	useEffect(() => {
-		if (compactControls) setAreControlsOpen(false);
+		if (compactControls) resetCompactControls();
 	}, [compactControls, route?.destination, route?.kind]);
 
 	const closeControls = ({ restoreFocus = false } = {}) => {

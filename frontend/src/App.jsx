@@ -5660,6 +5660,7 @@ export default function App() {
 				navigate={navigate}
 				controls={navigationControls}
 				compactControls={isCompactWorkflowNavigation}
+				controlsDialogOpen={isSettingsDialogOpen}
 				headerCollapsed={collapsibleAppMenu && !isAppMenuOpen}
 				headerRef={appMenuHeaderRef}
 				onDismissHeader={collapsibleAppMenu && isAppMenuOpen ? closeAppMenu : undefined}
