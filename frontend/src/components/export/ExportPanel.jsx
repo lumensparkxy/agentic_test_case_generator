@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import ExecutionReport from "./ExecutionReport";
 import SavedFileReport from "./SavedFileReport";
 import RouteLink from "../../app/RouteLink";
@@ -66,7 +66,7 @@ export default function ExportPanel({
 	testCaseReview,
 	executionRunResult,
 	currentSuiteSnapshotId,
-	suiteQualitySummary,
+	renderSuiteQuality,
 	declaredSetup,
 	reviewedDesignAvailable,
 	currentProject,
@@ -95,6 +95,11 @@ export default function ExportPanel({
 	backToTestsPath,
 }) {
 	const projectId = currentProject?.project_id;
+	// Reuse the report's validated lookup. Never transfer the previous run's
+	// cases to a different account, project, suite or execution.
+	const [evidence, setEvidence] = useState(null);
+	const run = executionRunResult;
+	const scope = JSON.stringify([accountId, projectId, currentSuiteSnapshotId, run?.run_record_id, run?.run_id, run?.snapshot_id]);
 	if (savedFileReportLink && projectId) {
 		return (
 			<SavedFileReport
@@ -114,6 +119,8 @@ export default function ExportPanel({
 	const reviewPath = savedSuiteSourcesStale ? staleExportReviewPath : savedSuiteExportBlocker ? backToTestsPath : "";
 	const executionReport = (
 		<ExecutionReport
+			suiteStale={savedSuiteSourcesStale || currentProject?.stage_state?.execution?.stale}
+			onEvidence={!runRecordId && currentSuiteSnapshotId ? (result) => setEvidence({ scope, run: result }) : undefined}
 			currentProject={currentProject}
 			accountId={accountId}
 			executionRunResult={executionRunResult}
@@ -147,7 +154,7 @@ export default function ExportPanel({
 					</RouteLink>
 				</p>
 			)}
-			{suiteQualitySummary}
+			{renderSuiteQuality(evidence?.scope === scope ? evidence.run : undefined)}
 			{testCases.length > 0 && (
 				<div
 					className={`export-readiness-card ${savedSuiteSourcesStale || exportRequiresOverride ? "locked" : exportReviewApproved ? "approved" : ""}`}

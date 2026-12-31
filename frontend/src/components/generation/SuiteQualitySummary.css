@@ -29,6 +29,27 @@
 .suite-quality-evidence dd {
 	margin: 0;
 	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.suite-quality-evidence :is(p, ul) {
+	margin: 0.35rem 0;
+	font-size: var(--font-secondary);
+	font-weight: 400;
+}
+
+.suite-quality-evidence ul {
+	padding-inline-start: 1rem;
+}
+
+.suite-quality-evidence > div:has(.ui-link, ul) {
+	grid-column: span 2;
+}
+
+@media (max-width: 720px) {
+	.suite-quality-evidence > div:has(.ui-link, ul) {
+		grid-column: 1 / -1;
+	}
 }
 
 .suite-quality-references {

@@ -33,6 +33,7 @@ async function setup(
 		oldServer = false,
 		legacyExportHeaders = false,
 		runEvidence,
+		runOutcomes = "partial",
 		browserExecution = false,
 		supersedeExport = false,
 		reassessment = false,
@@ -183,6 +184,20 @@ async function setup(
 		project.stage_state.execution = { current_snapshot_id: runSnapshotId, version: 1, stale: false };
 	} else if (runEvidence === "matching-history") {
 		project.current_revision += 2;
+		const failed = runOutcomes === "mixed";
+		const results = [
+			{ id: "checkout-receipt-candidate", source_test_case_id: browserCase.id, title: browserCase.title, status: "passed", issues: [] },
+		];
+		if (failed || runOutcomes === "complete") {
+			results.push({
+				id: "checkout-order-candidate",
+				source_test_case_id: testCase.id,
+				title: testCase.title,
+				status: failed ? "failed" : "passed",
+				issues: [],
+			});
+		}
+		const passedCount = results.length - Number(failed);
 		const indexedRun = workspaceRunFixture({
 			project_id: project.project_id,
 			project_revision: project.current_revision - 1,
@@ -190,19 +205,15 @@ async function setup(
 			run_record_id: "checkout-current-suite-run-record",
 			snapshot_id: "checkout-current-run-history-snapshot",
 			source_snapshot_id: suiteId,
-			status: "passed",
-			historical: true,
-			selected_count: 1,
-			executed_count: 1,
-			passed_count: 1,
-			summary: { passed: 1, failed: 0, skipped: 0, invalid: 0 },
+			status: failed ? "failed" : "passed",
+			historical: !stale,
+			selected_count: results.length,
+			executed_count: results.length,
+			passed_count: passedCount,
+			failed_count: Number(failed),
+			summary: { passed: passedCount, failed: Number(failed), skipped: 0, invalid: 0 },
 		});
-		matchingRun = {
-			...indexedRun,
-			results: [
-				{ id: "checkout-receipt-candidate", source_test_case_id: browserCase.id, title: browserCase.title, status: "passed", issues: [] },
-			],
-		};
+		matchingRun = runOutcomes === "missing" ? indexedRun : { ...indexedRun, results };
 		project.execution_runs.unshift(indexedRun);
 	}
 	if (!oldServer) {
@@ -419,6 +430,8 @@ async function setup(
 }
 
 const quality = (page) => page.getByRole("region", { name: "Saved suite quality", exact: true });
+const runEvidenceLink = (page) => quality(page).getByRole("link", { name: "Open run evidence", exact: true });
+const caseOutcome = (scope, id, status) => scope.getByRole("listitem").filter({ hasText: id }).filter({ hasText: status });
 const exportDesign = (page) => page.getByRole("button", { name: "Export reviewed design as JSON API/Import ready", exact: true });
 const draftJson = (page) => page.getByRole("button", { name: "Draft JSON API/Import ready", exact: true });
 const exactReport = (page) => page.getByRole("link", { name: "Open saved report for this download", exact: true });
@@ -1073,6 +1086,8 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		await expect(exportDesign(page)).toBeEnabled();
 		const noReport = page.getByText("No Playwright execution report matches this saved suite.", { exact: true });
 		await expect(noReport).toBeVisible();
+		await expect(quality(page)).toContainText(/Execution result\s*No matching run evidence/);
+		await expect(runEvidenceLink(page)).toHaveCount(0);
 		await page
 			.getByRole("navigation", { name: "Workspace sections", exact: true })
 			.getByRole("link", { name: "Browser tests", exact: true })
@@ -1126,8 +1141,22 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			.getByRole("navigation", { name: "Project workspaces", exact: true })
 			.getByRole("link", { name: "Deliver", exact: true })
 			.press("Enter");
-		await expect(quality(page)).toContainText(/Execution result\s*Passed/);
-		await expect(page.getByText(`Run ${matchingRun.run_id}`, { exact: true })).toBeVisible();
+		const summary = quality(page);
+		await expect(summary).toContainText(/Execution result\s*Passed · 1 of 2 cases/);
+		await expect(summary).toContainText("Historical run · project revision 8");
+		await expect(caseOutcome(summary, browserCase.id, "Passed")).toBeVisible();
+		await expect(caseOutcome(summary, caseId, "Passed")).toHaveCount(0);
+		await expect(summary).toContainText(/Declared setup\s*Blocked/);
+		await expect(summary.getByRole("link", { name: `Review setup for ${caseId}`, exact: true })).toHaveAttribute(
+			"href",
+			`${root}/inputs/context?snapshot=${suiteId}&case=${caseId}&prerequisite=checkoutFixture&setup=declared#quality-feedback-heading`
+		);
+		await expect(summary).toContainText(/Human suite acceptance\s*Unavailable/);
+		await expect(summary).toContainText(/File delivery\s*Reviewed design ready/);
+		await expect(exportDesign(page)).toBeEnabled();
+		await expect(runEvidenceLink(page)).toHaveAttribute("href", `${root}/deliver?run=${matchingRun.run_record_id}`);
+		await expect(page.locator(".playwright-report-card")).toContainText(`Run ${matchingRun.run_id}`);
+		expect(executionReads).toEqual([matchingRun.run_record_id]);
 		const browserPath = `${root}/deliver/browser-tests?report=unrelated-file#unrelated`;
 		await page.goto(browserPath);
 		await expect(page).toHaveURL(browserPath);
@@ -1156,6 +1185,67 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		await expect(link).toBeFocused();
 		await expect(report).toContainText(`Run ${matchingRun.run_id}`);
 		expect(executionReads).toEqual(Array(3).fill(matchingRun.run_record_id));
+		expect(writes).toEqual([]);
+		expect(errors).toEqual([]);
+	});
+
+	for (const runOutcomes of ["complete", "mixed"]) {
+		test(`matches ${runOutcomes} two-case outcomes to the exact run without starting another`, async ({ page }) => {
+			const { writes, errors, matchingRun, browserCase, executionReads } = await setup(page, {
+				runEvidence: "matching-history",
+				runOutcomes,
+			});
+			await page.goto(`${root}/deliver`);
+			const summary = quality(page);
+			const orderStatus = runOutcomes === "mixed" ? "Failed" : "Passed";
+			await expect(summary).toContainText(`${orderStatus} · 2 of 2 cases`);
+			await expect(summary).toContainText("Historical run · project revision 8");
+			await expect(caseOutcome(summary, browserCase.id, "Passed")).toBeVisible();
+			await expect(caseOutcome(summary, caseId, orderStatus)).toBeVisible();
+			await expect(summary).toContainText(/Human suite acceptance\s*Unavailable/);
+			await expect(exportDesign(page)).toBeEnabled();
+			expect(executionReads).toEqual([matchingRun.run_record_id]);
+			await runEvidenceLink(page).press("Enter");
+			await expect(page).toHaveURL(`${root}/deliver?run=${matchingRun.run_record_id}`);
+			const report = page.locator(".playwright-report-card");
+			await expect(report).toContainText(`Run ${matchingRun.run_id}`);
+			await expect(report).toContainText("Historical run from project revision 8");
+			await report.getByText("Case outcomes (2)", { exact: true }).press("Enter");
+			await expect(caseOutcome(report, browserCase.id, "Passed")).toBeVisible();
+			await expect(caseOutcome(report, caseId, orderStatus)).toBeVisible();
+			expect(executionReads).toEqual([matchingRun.run_record_id, matchingRun.run_record_id]);
+			expect(writes).toEqual([]);
+			expect(errors).toEqual([]);
+		});
+	}
+
+	test("does not infer a suite pass from a matching run with missing case details", async ({ page }) => {
+		const { writes, errors, matchingRun, executionReads } = await setup(page, { runEvidence: "matching-history", runOutcomes: "missing" });
+		await page.goto(`${root}/deliver`);
+		await expect(page.locator(".playwright-report-card")).toContainText("Saved case outcomes are unavailable for this run.");
+		await expect(quality(page)).toContainText("Case details unavailable");
+		await expect(quality(page)).not.toContainText(/suite passed|\d+ of \d+ cases/i);
+		await expect(quality(page).getByRole("listitem").filter({ hasText: "Passed" })).toHaveCount(0);
+		await expect(exportDesign(page)).toBeEnabled();
+		expect(executionReads).toEqual([matchingRun.run_record_id]);
+		expect(writes).toEqual([]);
+		expect(errors).toEqual([]);
+	});
+
+	test("marks a matching run as historical when the saved suite is stale", async ({ page }) => {
+		const { writes, errors, matchingRun, browserCase, executionReads } = await setup(page, {
+			runEvidence: "matching-history",
+			stale: true,
+		});
+		await page.goto(`${root}/deliver`);
+		await expect(quality(page)).toContainText(/Source freshness\s*Stale/);
+		await expect(quality(page)).toContainText("Historical run · project revision 8");
+		await expect(caseOutcome(quality(page), browserCase.id, "Passed")).toBeVisible();
+		await expect(page.locator(".playwright-report-card")).toContainText("Historical run from project revision 8");
+		await expect(quality(page)).not.toContainText("Passed · 2 of 2 cases");
+		await expect(page.getByText("Export unavailable for stale sources", { exact: true })).toBeVisible();
+		await expect(runEvidenceLink(page)).toHaveAttribute("href", `${root}/deliver?run=${matchingRun.run_record_id}`);
+		expect(executionReads).toEqual([matchingRun.run_record_id]);
 		expect(writes).toEqual([]);
 		expect(errors).toEqual([]);
 	});
