@@ -12,6 +12,30 @@ const initialOutcome = () => ({
 	announcement: "",
 });
 
+// Older recovery records contain just one comment. Only its original decision can use it.
+const decisionComments = (draft) => draft.comments ?? (draft.decision ? { [draft.decision]: draft.comment } : {});
+
+function remainingComments(draft, decision) {
+	const comments = { ...decisionComments(draft) };
+	delete comments[decision];
+	return comments;
+}
+
+function pendingComments(draft, savedReview, identity, snapshotId) {
+	const comments = decisionComments(draft);
+	// A tab can have inherited a draft just before its author saved it in another tab.
+	if (
+		savedReview?.snapshot_id === snapshotId &&
+		savedReview.reviewer_user_id === identity &&
+		savedReview.resulting_project_revision > draft.revision &&
+		savedReview.comment &&
+		comments[savedReview.decision]?.trim() === savedReview.comment
+	) {
+		return remainingComments(draft, savedReview.decision);
+	}
+	return comments;
+}
+
 const reviewFingerprint = ({
 	identity,
 	projectId,
@@ -65,9 +89,13 @@ export default function useUseCaseReview({
 		snapshotId,
 		name: "use-case-decision",
 		perTab: true,
-		initialValue: { decision: "", comment: "", revision: baseProjectRevision },
+		initialValue: { decision: "", comments: {}, revision: baseProjectRevision },
 	});
-	const { decision, comment } = recovery.value;
+	const { decision } = recovery.value;
+	const savedReview = stageState?.metadata?.latest_human_review;
+	const isCommitted = recovery.value === committedDraftRef.current;
+	const comments = isCommitted ? decisionComments(recovery.value) : pendingComments(recovery.value, savedReview, identity, snapshotId);
+	const comment = comments[decision] ?? "";
 	const recoveryRef = useRef(recovery);
 	recoveryRef.current = recovery;
 	const [outcome, setOutcome] = useState(initialOutcome);
@@ -141,10 +169,19 @@ export default function useUseCaseReview({
 
 	const commitDecisionDraft = useCallback((submitted) => {
 		committedDraftRef.current = submitted;
+		const { decision, revision } = submitted;
+		const submittedText = decisionComments(submitted)[decision];
 		recoveryRef.current.clear({
 			keepVisible: true,
 			matches: (draft) =>
-				draft.revision === submitted.revision && draft.decision === submitted.decision && draft.comment === submitted.comment,
+				draft.revision === revision &&
+				(draft.decision === decision || Boolean(submittedText)) &&
+				decisionComments(draft)[decision] === submittedText,
+			retain: (draft) => {
+				const comments = remainingComments(draft, decision);
+				if (!Object.values(comments).some(Boolean)) return undefined;
+				return { revision, comments, decision: draft.decision === decision ? "" : draft.decision };
+			},
 		});
 	}, []);
 
@@ -224,26 +261,33 @@ export default function useUseCaseReview({
 
 	const setDecision = useCallback(
 		(nextDecision) => {
-			recoveryRef.current.setValue((old) => ({
+			recoveryRef.current.setTabValue((old) => ({
 				decision: nextDecision,
-				comment: old === committedDraftRef.current ? "" : old.comment,
+				comments:
+					old === committedDraftRef.current
+						? remainingComments(old, old.decision)
+						: pendingComments(old, savedReview, identity, snapshotId),
 				revision: baseProjectRevision,
 			}));
 			namedApprovalRef.current = null;
 			retryIdentityRef.current = null;
 			setOutcome((current) => (current.status === "error" ? { ...current, error: "", status: "idle" } : current));
 		},
-		[baseProjectRevision]
+		[baseProjectRevision, savedReview, identity, snapshotId]
 	);
 
 	const setComment = useCallback(
 		(nextComment) => {
-			recoveryRef.current.setValue((old) => ({ ...old, comment: nextComment, revision: baseProjectRevision }));
+			recoveryRef.current.setValue((old) => ({
+				decision: old.decision,
+				comments: { ...pendingComments(old, savedReview, identity, snapshotId), [old.decision]: nextComment },
+				revision: baseProjectRevision,
+			}));
 			namedApprovalRef.current = null;
 			retryIdentityRef.current = null;
 			setOutcome((current) => (current.status === "error" ? { ...current, error: "", status: "idle" } : current));
 		},
-		[baseProjectRevision]
+		[baseProjectRevision, savedReview, identity, snapshotId]
 	);
 
 	const submit = useCallback(
@@ -483,6 +527,7 @@ export default function useUseCaseReview({
 
 	return {
 		recovery,
+		isCommitted,
 		dismissDecision,
 		decision,
 		setDecision,

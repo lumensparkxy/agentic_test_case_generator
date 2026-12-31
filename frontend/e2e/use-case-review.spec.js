@@ -359,9 +359,8 @@ test.describe("Use Cases review workbench", () => {
 
 		const comment = "Keep my feedback while the latest artifact loads.";
 		await openDecision(page);
-		await reviewComment(page).fill(comment);
-		await openDecision(page);
 		await requestChangesOption(page).check();
+		await reviewComment(page).fill(comment);
 		await requestChangesButton(page).click();
 
 		const conflict = decisionPanel(page).getByRole("alert");
@@ -380,6 +379,43 @@ test.describe("Use Cases review workbench", () => {
 		await expect(page.getByText("Previous source draft kept for reference", { exact: true })).toBeVisible();
 		await expect(decisionPanel(page)).toBeFocused();
 		expect(api.requests.review).toHaveLength(1);
+	});
+
+	test("cancelled approvals cannot supply the required reason for changes", { tag: "@p1" }, async ({ page }) => {
+		const api = await openUseCaseReview(page, { reviewScenarios: [{ status: 503 }, {}] });
+		const comment = reviewComment(page);
+		const approval = "I approve this plan as written.";
+		const changes = "Add a converted-currency scenario.";
+		await openDecision(page);
+		await comment.fill(approval);
+		await decisionPanel(page).getByRole("button", { name: "Cancel" }).click();
+		await page.getByRole("region", { name: "Use Cases review actions" }).getByRole("button", { name: "Request changes" }).click();
+		await expect(comment).toHaveValue("", { timeout: 3000 });
+		for (const empty of ["", "   "]) {
+			await comment.fill(empty);
+			await requestChangesButton(page).click();
+			await expect(comment).toBeFocused();
+			await expect(decisionPanel(page).getByRole("alert")).toContainText("Comment required");
+		}
+		expect(api.requests.review).toHaveLength(0);
+
+		await comment.fill(changes);
+		await approveOption(page).check();
+		await expect(comment).toHaveValue(approval);
+		await expect(comment).toHaveAccessibleDescription(/restored.*approval/i);
+		await requestChangesOption(page).check();
+		await expect(comment).toHaveValue(changes);
+		await expect(comment).toHaveAccessibleDescription(/restored.*change request/i);
+		await requestChangesButton(page).click();
+		await expect(decisionPanel(page).getByRole("alert")).toContainText("Decision not saved");
+		await expect(comment).toHaveValue(changes);
+		await decisionPanel(page).getByRole("button", { name: "Retry" }).click();
+		await expect(decisionPanel(page)).toHaveCount(0);
+		const [attempt, retry] = api.requests.review;
+		expect(api.requests.review).toHaveLength(2);
+		expect(attempt.payload).toMatchObject({ decision: "request_changes", comment: changes });
+		expect(retry.payload).toEqual(attempt.payload);
+		expect(retry.headers["x-request-id"]).toBe(attempt.headers["x-request-id"]);
 	});
 
 	test("retains the attempted decision after a 503 and retries the identical idempotent request", async ({ page }) => {
@@ -429,6 +465,8 @@ test.describe("Use Cases review workbench", () => {
 		await expect(decisionPanel(page).getByRole("alert")).toHaveCount(0);
 		await expect(humanReviewRegion(page)).toContainText(/approved/i);
 		await expect(reviewComment(page)).toHaveValue(comment);
+		await expect(reviewComment(page)).toBeDisabled();
+		await expect(approveButton(page)).toBeDisabled();
 		await expect(decisionPanel(page)).toBeFocused();
 		expect(api.requests.review).toHaveLength(1);
 	});

@@ -189,6 +189,7 @@ function ArtifactSummary({ project, snapshot, stageState, scenarioTotal, groupTo
 
 function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, groupTotal, hasDrafts, generateOnApproval, approvalRecovery }) {
 	const [dialogOpen, setDialogOpen] = useState(false);
+	const [commentEdited, setCommentEdited] = useState(false);
 	useEffect(() => {
 		if (review.status === "success") setDialogOpen(false);
 	}, [review.status]);
@@ -207,6 +208,7 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 	const snapshotMatches = stageState?.current_snapshot_id === snapshot.snapshot_id;
 	const approvalBlocked = Boolean(stageState?.stale);
 	const formDisabled = isBusy || !snapshotMatches || refreshRequired || hasDrafts;
+	const commentDisabled = formDisabled || !review.decision || review.isCommitted;
 	const generateTests = generateOnApproval && review.decision === "approve";
 	const decisionBlocked = approvalRecovery && !generateTests;
 	const focusDecisionPanel = () => window.requestAnimationFrame(() => formRef.current?.focus());
@@ -218,8 +220,17 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 		await review.retry();
 		focusDecisionPanel();
 	};
-	const openDecision = (decision) => {
+	const selectDecision = (decision) => {
+		setCommentEdited(false);
 		review.setDecision(decision);
+	};
+	const openDecision = (decision) => {
+		selectDecision(decision);
+		setDialogOpen(true);
+	};
+	const openDetails = () => {
+		setCommentEdited(false);
+		if (review.isCommitted && !refreshRequired) review.setDecision("");
 		setDialogOpen(true);
 	};
 	const closeDecision = () => {
@@ -241,7 +252,7 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 				</div>
 				<div className="use-case-review-bar-actions">
 					{humanReview ? (
-						<Button variant="plain" onClick={() => setDialogOpen(true)}>
+						<Button variant="plain" onClick={openDetails}>
 							Review details
 						</Button>
 					) : null}
@@ -282,7 +293,7 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 							noValidate
 							onSubmit={(event) => {
 								event.preventDefault();
-								if (decisionBlocked) return;
+								if (decisionBlocked || commentDisabled) return;
 								if (commentRequired && !review.comment.trim()) {
 									void review.submit();
 									commentRef.current?.focus();
@@ -299,11 +310,13 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 										Your decision applies to all {scenarioTotal} scenarios across {groupTotal} requirement groups in Use Cases v
 										{snapshot.version}, including scenarios hidden by search. It does not apply to a single group.
 									</p>
-									<p>
-										{review.decision === "approve"
-											? "Approve all sets every scenario to Approved, including scenarios currently marked Changes requested."
-											: "Request changes marks every scenario as Changes requested."}
-									</p>
+									{review.decision && (
+										<p>
+											{review.decision === "approve"
+												? "Approve all sets every scenario to Approved, including scenarios currently marked Changes requested."
+												: "Request changes marks every scenario as Changes requested."}
+										</p>
+									)}
 								</div>
 							</div>
 
@@ -347,7 +360,7 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 										name="use-case-review-decision"
 										value="approve"
 										checked={review.decision === "approve"}
-										onChange={() => review.setDecision("approve")}
+										onChange={() => selectDecision("approve")}
 										disabled={approvalBlocked}
 									/>
 									<span>
@@ -361,7 +374,7 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 										name="use-case-review-decision"
 										value="request_changes"
 										checked={review.decision === "request_changes"}
-										onChange={() => review.setDecision("request_changes")}
+										onChange={() => selectDecision("request_changes")}
 									/>
 									<span>
 										<strong>Request changes</strong>
@@ -372,16 +385,19 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 
 							<div className="use-case-comment-field">
 								<label htmlFor="use-case-review-comment">
-									Review comment {commentRequired ? <span>Required</span> : <span>Optional</span>}
+									Review comment {review.decision && <span>{commentRequired ? "Required" : "Optional"}</span>}
 								</label>
 								<Textarea
 									id="use-case-review-comment"
-									ref={commentRef}
+									ref={commentDisabled ? null : commentRef}
 									value={review.comment}
-									onChange={(event) => review.setComment(event.target.value)}
+									onChange={(event) => {
+										setCommentEdited(true);
+										review.setComment(event.target.value);
+									}}
 									maxLength={4000}
 									rows={4}
-									disabled={formDisabled}
+									disabled={commentDisabled}
 									required={commentRequired}
 									aria-required={commentRequired}
 									aria-invalid={commentInvalid || undefined}
@@ -390,9 +406,16 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 								/>
 								<div id="use-case-review-comment-help" className="use-case-comment-help">
 									<span>
-										{review.decision === "request_changes"
-											? "Explain what must change before approval."
-											: "Add decision context for the audit trail."}
+										{!commentEdited && !review.isCommitted && review.comment.trim() && (
+											<strong role="status">
+												{commentRequired ? "Restored your change request draft. " : "Restored your approval draft. "}
+											</strong>
+										)}
+										{!review.decision
+											? "Choose a decision to start or resume a comment."
+											: review.decision === "request_changes"
+												? "Explain what must change before approval."
+												: "Add decision context for the audit trail."}
 									</span>
 									<span>{review.comment.length}/4000</span>
 								</div>
@@ -429,20 +452,19 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 							) : null}
 
 							<div className="use-case-decision-actions">
-								<p>
-									{review.decision === "request_changes"
-										? "Your feedback will be recorded with the decision."
-										: generateTests
-											? "Approval queues test generation from this exact scenario plan."
-											: "Approval records this version as ready for downstream work."}
-								</p>
+								{review.decision && !review.isCommitted && (
+									<p>
+										{commentRequired
+											? "Your feedback will be recorded with the decision."
+											: generateTests
+												? "Approval queues test generation from this exact scenario plan."
+												: "Approval records this version as ready for downstream work."}
+									</p>
+								)}
 								<Button type="button" variant="secondary" disabled={isBusy} onClick={closeDecision}>
 									Cancel
 								</Button>
-								<Button
-									type="submit"
-									disabled={!review.decision || formDisabled || decisionBlocked || (review.decision === "approve" && approvalBlocked)}
-								>
+								<Button type="submit" disabled={commentDisabled || decisionBlocked || (review.decision === "approve" && approvalBlocked)}>
 									{review.isSubmitting
 										? "Saving decision…"
 										: !review.decision

@@ -19,12 +19,14 @@ const requestChangesIn = (tab) => button(tab.getByRole("region", { name: "Use Ca
 const commentIn = (tab) => tab.getByRole("dialog").getByRole("textbox", { name: /Review comment/ });
 
 test("approving a plan preserves another tab’s unsent change request", async ({ page, context }) => {
-	const other = await context.newPage();
-	const [first, second] = await Promise.all([openReview(page), openReview(other)]);
+	const first = await openReview(page);
 	const feedback = "Check a foreign currency refund.";
 	await button(page, "Approve all").click();
 	await commentIn(page).fill("Approved after review.");
+	const other = await context.newPage();
+	const second = await openReview(other);
 	await requestChangesIn(other).click();
+	await expect(commentIn(other)).toHaveValue("", { timeout: 3000 });
 	await commentIn(other).fill(feedback);
 	await button(other.getByRole("dialog"), "Cancel").click();
 	await other.reload();
@@ -32,6 +34,9 @@ test("approving a plan preserves another tab’s unsent change request", async (
 	await expect(commentIn(other)).toHaveValue(feedback);
 	await button(page.getByRole("dialog"), "Approve Use Cases").click();
 	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await button(page, "Review details").click();
+	await expect(page.getByRole("dialog").getByRole("radio", { name: /^Approve/ })).toBeFocused();
+	await button(page.getByRole("dialog"), "Cancel").click();
 	second.setProject(first.getProject());
 	await Promise.all([other.reload(), page.reload()]);
 	const fresh = await context.newPage();
@@ -39,6 +44,11 @@ test("approving a plan preserves another tab’s unsent change request", async (
 	for (const tab of [other, fresh, page]) {
 		await requestChangesIn(tab).click();
 		await expect(commentIn(tab)).toHaveValue(tab === page ? "" : feedback);
+		await tab
+			.getByRole("dialog")
+			.getByRole("radio", { name: /^Approve/ })
+			.check();
+		await expect(commentIn(tab)).toHaveValue("");
 	}
 	expect(first.requests.review.map(({ payload }) => payload.comment)).toEqual(["Approved after review."]);
 	expect([...second.requests.review, ...third.requests.review]).toEqual([]);

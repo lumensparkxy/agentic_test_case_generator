@@ -204,6 +204,12 @@ HTTP 409 with reload guidance and no partial writes. Repeating an identical
 request identity resolves to the same decision and event instead of duplicating
 audit history.
 
+The browser keeps separate unsent comments for approval and change requests
+under the reviewer, project and scenario snapshot. Changing the selection
+affects only the current tab. Editing text updates the recovery copy, and
+the dialog identifies restored text. A successful submission clears the
+matching draft. Earlier snapshots remain available for reference only.
+
 Automated Use Cases quality approval remains evidence inside the immutable
 snapshot payload; generation never treats it as the durable human stage
 decision. `backend/app/services/orchestrator_service.py` considers Use Cases

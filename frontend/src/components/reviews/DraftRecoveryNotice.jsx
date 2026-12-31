@@ -21,6 +21,16 @@ function PreviousDraft({ value }) {
 						<strong>{label}:</strong> {String(value[key]).replaceAll("_", " ")}
 					</p>
 				))}
+			{value?.comments?.approve && (
+				<p>
+					<strong>Approval comment:</strong> {value.comments.approve}
+				</p>
+			)}
+			{value?.comments?.request_changes && (
+				<p>
+					<strong>Change request:</strong> {value.comments.request_changes}
+				</p>
+			)}
 			{value?.selected?.length > 0 && (
 				<ul>
 					{value.selected.map((item) => (

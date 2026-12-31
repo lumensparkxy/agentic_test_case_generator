@@ -1,9 +1,57 @@
 import { expect, test } from "@playwright/test";
 import { seedAuthenticatedSession } from "./support/auth.js";
-import { USE_CASE_PROJECT_ID, installUseCaseReviewApi } from "./support/use-case-review.js";
+import { USE_CASE_BASE_REVISION, USE_CASE_PROJECT_ID, USE_CASE_SNAPSHOT_ID, installUseCaseReviewApi } from "./support/use-case-review.js";
+import { TEST_USER_ID } from "./support/workspace.js";
 
 const section = process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "review/scenarios" : "use-cases";
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+test("a single-comment draft from before the upgrade resumes only its recorded decision", async ({ page }) => {
+	const api = await installUseCaseReviewApi(page);
+	await seedAuthenticatedSession(page);
+	const feedback = "Approved after checking both currencies.";
+	await page.addInitScript(({ key, record }) => localStorage.setItem(key, JSON.stringify(record)), {
+		key: `tcg.draft.v1:${JSON.stringify([TEST_USER_ID, USE_CASE_PROJECT_ID, "use-case-decision"])}`,
+		record: { snapshotId: USE_CASE_SNAPSHOT_ID, value: { decision: "approve", revision: USE_CASE_BASE_REVISION, comment: feedback } },
+	});
+	await page.goto(`/projects/${USE_CASE_PROJECT_ID}/${section}`);
+	const dialog = page.getByRole("dialog");
+	const comment = dialog.getByRole("textbox", { name: /^Review comment/ });
+	await button(page.getByRole("region", { name: "Use Cases review actions" }), "Request changes").click();
+	await expect(comment).toHaveValue("");
+	await dialog.getByRole("radio", { name: /^Approve/ }).check();
+	await expect(comment).toHaveValue(feedback);
+	await expect(comment).toHaveAccessibleDescription(/restored.*approval/i);
+	expect(api.requests.review).toHaveLength(0);
+});
+
+test("changing to approval keeps unsent change feedback separate across reload", async ({ page }) => {
+	const api = await installUseCaseReviewApi(page);
+	await seedAuthenticatedSession(page);
+	await page.goto(`/projects/${USE_CASE_PROJECT_ID}/${section}`);
+	const bar = page.getByRole("region", { name: "Use Cases review actions" });
+	const dialog = page.getByRole("dialog");
+	const comment = dialog.getByRole("textbox", { name: /^Review comment/ });
+	const feedback = "Show the receipt amount in both currencies.";
+	await button(bar, "Request changes").click();
+	await comment.fill(feedback);
+	await dialog.getByRole("radio", { name: /^Approve/ }).check();
+	await expect(comment).toHaveValue("", { timeout: 3000 });
+	await comment.fill("The totals are correct.");
+	await page.reload();
+	await button(bar, "Request changes").click();
+	await expect(comment).toHaveValue(feedback);
+	await expect(comment).toHaveAccessibleDescription(/restored.*change request/i);
+	await dialog.getByRole("radio", { name: /^Approve/ }).check();
+	await expect(comment).toHaveValue("The totals are correct.");
+	await comment.clear();
+	await button(dialog, "Approve Use Cases").click();
+	await expect(dialog).toHaveCount(0);
+	expect(api.requests.review.map(({ payload }) => [payload.decision, payload.comment])).toEqual([["approve", null]]);
+	await page.reload();
+	await button(bar, "Request changes").click();
+	await expect(comment).toHaveValue(feedback);
+});
 
 test("a new decision never reuses committed feedback and a failed request keeps fresh feedback", async ({ page }) => {
 	const api = await installUseCaseReviewApi(page, { reviewScenarios: [{}, { status: 503 }, {}] });
@@ -19,6 +67,10 @@ test("a new decision never reuses committed feedback and a failed request keeps 
 	await button(dialog, "Approve Use Cases").click();
 	await expect(dialog).toHaveCount(0);
 	await expect(page.getByRole("region", { name: "Human review status", includeHidden: true })).toContainText(original);
+	await button(bar, "Review details").click();
+	await expect(dialog.getByRole("blockquote")).toHaveText(original);
+	await expect(comment).toHaveValue("", { timeout: 3000 });
+	await button(dialog, "Cancel").click();
 	await button(bar, "Request changes").click();
 	await expect(comment).toHaveValue("");
 	await button(dialog, "Request changes").click();
