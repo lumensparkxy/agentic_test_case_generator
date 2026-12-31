@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { seedAuthenticatedSession } from "./support/auth.js";
-import { installWorkspaceApi, workspaceSummaryFixture } from "./support/workspace.js";
+import { createDeferred, installWorkspaceApi, workspaceSummaryFixture } from "./support/workspace.js";
 
 for (const width of [390, 1440]) {
 	test(`integration errors explain rejected settings and recover at ${width}px`, async ({ page }) => {
@@ -17,9 +17,11 @@ for (const width of [390, 1440]) {
 			["Azure DevOps", "azure-devops", "Azure DevOps organization or project URL"],
 		]) {
 			let posts = 0;
-			await page.route(`**/integrations/${provider}/connection`, (route) => {
+			const pending = createDeferred();
+			await page.route(`**/integrations/${provider}/connection`, async (route) => {
 				if (route.request().method() !== "POST") return route.fallback();
-				if (++posts === 1) return route.fulfill({ status: 422, json: { detail: "raw synthetic-token rejected" } });
+				if (++posts === 2) await pending.promise;
+				if (posts <= 2) return route.fulfill({ status: 422, json: { detail: "raw synthetic-token rejected" } });
 				return route.fulfill({
 					json: {
 						connected: true,
@@ -40,12 +42,29 @@ for (const width of [390, 1440]) {
 			await submit.click();
 			await expect(error).toContainText(`Could not connect to ${name}`);
 			await expect(dialog).not.toContainText("synthetic-token");
+			await token.fill("retry");
+			await expect(error).toHaveCount(0);
+			try {
+				await submit.press("Enter");
+				const connecting = card.getByRole("button", { name: /Connecting/ });
+				await expect(connecting).toBeDisabled();
+				await dialog.getByRole("tab", { name: "Workflow tuning" }).press("Enter");
+				await expect(card).toHaveCount(0);
+				await dialog.getByRole("tab", { name: "Integrations" }).press("Enter");
+				await expect(connecting).toBeDisabled();
+			} finally {
+				pending.resolve();
+			}
+			await expect(error).toContainText(`Could not connect to ${name}`);
+			await expect(dialog.getByRole("alert")).toHaveCount(1);
+			await expect(dialog).not.toContainText("synthetic-token");
+			expect(posts).toBe(2);
 			await token.fill("replacement");
 			await expect(error).toHaveCount(0);
 			await submit.click();
 			await expect(card).toContainText(`${name} test user`);
 			await expect(error).toHaveCount(0);
-			expect(posts).toBe(2);
+			expect(posts).toBe(3);
 		}
 	});
 }

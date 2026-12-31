@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Alert } from "../ui/surfaces";
 import { Field, Input, Button } from "../ui/controls";
 export default function JiraConnectionSettings({
@@ -6,7 +5,9 @@ export default function JiraConnectionSettings({
 	jiraConnection,
 	jiraConnectionForm,
 	setJiraConnectionForm,
-	saveJiraConnection,
+	connect,
+	error,
+	clearError,
 	authActionDisabled,
 	isSavingJiraConnection,
 	isJiraConnectionLoading,
@@ -15,11 +16,6 @@ export default function JiraConnectionSettings({
 	deleteStoredJiraConnection,
 	isDeletingJiraConnection,
 }) {
-	const [error, setError] = useState("");
-	const connect = async () => {
-		setError("");
-		setError((await saveJiraConnection()) || "");
-	};
 	return (
 		<div className="jira-card settings-integration-card">
 			<div className="jira-card-header">
@@ -41,7 +37,7 @@ export default function JiraConnectionSettings({
 				</div>
 			) : null}
 			{!jiraConnected ? (
-				<div className="panel-form two-cols jira-connection-form" onChangeCapture={() => setError("")}>
+				<div className="panel-form two-cols jira-connection-form" onChangeCapture={clearError}>
 					<Field className="form-group">
 						<label>JIRA base URL</label>
 						<Input
