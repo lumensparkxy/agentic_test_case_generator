@@ -3,6 +3,8 @@ import { seedAuthenticatedSession } from "./support/auth.js";
 import { installWorkspaceApi, workspaceSummaryFixture } from "./support/workspace.js";
 
 for (const [width, height] of [
+	[320, 568],
+	[360, 740],
 	[568, 320],
 	[640, 360],
 	[390, 844],
@@ -23,6 +25,10 @@ for (const [width, height] of [
 		const url = panel.getByRole("textbox", { name: "JIRA base URL" });
 		const connect = panel.getByRole("button", { name: "Connect Azure DevOps" });
 		await expect(url).toBeVisible();
+		const expectFit = async () => {
+			expect(await panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+		};
+		await expectFit();
 		const visible = (locator) => expect(locator).toBeInViewport({ ratio: 0.99, timeout: 3000 });
 		await visible(close);
 		await visible(panel);
@@ -34,6 +40,20 @@ for (const [width, height] of [
 		await visible(panel.getByText("JIRA base URL", { exact: true }));
 		await visible(close);
 		await page.screenshot({ path: testInfo.outputPath("focused-field.png") });
+		if (width <= 390) {
+			for (const name of ["JIRA", "Azure DevOps"]) {
+				const submit = panel.getByRole("button", { name: `Connect ${name}`, exact: true });
+				await submit.click();
+				const alert = panel.getByRole("alert").filter({ hasText: `Enter your ${name}` });
+				await expect(alert).toBeVisible();
+				await alert.scrollIntoViewIfNeeded();
+				await visible(alert);
+				const message = await alert.boundingBox();
+				expect((await submit.boundingBox()).y).toBeGreaterThanOrEqual(message.y + message.height - 1);
+				await expectFit();
+				await page.screenshot({ path: testInfo.outputPath(`validation-${name}.png`) });
+			}
+		}
 		await panel.hover();
 		await page.mouse.wheel(0, 2000);
 		await visible(connect);
