@@ -1,10 +1,87 @@
 import { expect, test } from "@playwright/test";
 import { seedAuthenticatedSession } from "./support/auth.js";
-import { USE_CASE_BASE_REVISION, USE_CASE_PROJECT_ID, USE_CASE_SNAPSHOT_ID, installUseCaseReviewApi } from "./support/use-case-review.js";
+import {
+	USE_CASE_BASE_REVISION,
+	USE_CASE_PROJECT_ID,
+	USE_CASE_SNAPSHOT_ID,
+	installUseCaseReviewApi,
+	useCaseProjectFixture,
+} from "./support/use-case-review.js";
 import { TEST_USER_ID } from "./support/workspace.js";
 
 const section = process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "review/scenarios" : "use-cases";
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+test("approval exposes a filtered-out coverage gap and keeps the decision intact through keyboard inspection", async ({ page }) => {
+	const api = await installUseCaseReviewApi(page);
+	await seedAuthenticatedSession(page);
+	await page.goto(`/projects/${USE_CASE_PROJECT_ID}/${section}`);
+	const search = page.getByRole("searchbox", { name: "Search use cases" });
+	const status = page.getByRole("combobox", { name: "Filter by review status" });
+	const affectedRow = page.getByRole("row").filter({ hasText: "REQ-202-SCN-01" });
+	await expect(affectedRow).toBeVisible();
+	await status.selectOption("needs_review");
+	await search.fill("REQ-101");
+	await expect(affectedRow).toHaveCount(0);
+
+	const bar = page.getByRole("region", { name: "Use Cases review actions" });
+	const dialog = page.getByRole("dialog");
+	const coverage = dialog.getByRole("region", { name: "Coverage needs review" });
+	await button(bar, "Approve all").click();
+	await expect(dialog).toContainText("all 4 scenarios");
+	await expect(dialog).toContainText("including scenarios hidden by search");
+	const finding = coverage.getByText("REQ-202 needs an explicit converted-currency scenario.", { exact: true });
+	await expect(finding).toHaveCount(1);
+	await expect(finding).toBeVisible();
+
+	const comment = dialog.getByRole("textbox", { name: /^Review comment/ });
+	const draft = "I reviewed the currency exception.";
+	await comment.fill(draft);
+	const inspect = coverage.getByText("Inspect coverage", { exact: true });
+	const requirement = coverage.getByText("High-value purchases require approval from a checkout supervisor.");
+	await expect(requirement).toBeHidden();
+	await page.keyboard.press("Shift+Tab");
+	await page.keyboard.press("Shift+Tab");
+	await expect(inspect).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(requirement).toBeVisible();
+	await expect(coverage).toContainText("Structural plan coverage 100%");
+	await expect(coverage).toContainText(/72.*threshold 85/);
+	await expect(coverage).toContainText(/business behavior/i);
+	await page.keyboard.press("Space");
+	await expect(requirement).toBeHidden();
+	await expect(inspect).toBeFocused();
+	await expect(comment).toHaveValue(draft);
+	await expect(button(dialog, "Approve Use Cases")).toBeEnabled();
+	await page.keyboard.press("Escape");
+	await expect(button(bar, "Approve all")).toBeFocused();
+	await expect(search).toHaveValue("REQ-101");
+	await expect(status).toHaveValue("needs_review");
+	await expect(affectedRow).toHaveCount(0);
+	await button(bar, "Request changes").click();
+	await expect(button(dialog, "Request changes")).toBeVisible();
+	await expect(coverage).toHaveCount(0);
+	expect(api.requests.review).toHaveLength(0);
+});
+
+test("a clean plan offers approval without a coverage warning", async ({ page }) => {
+	const initialProject = useCaseProjectFixture();
+	initialProject.current_snapshots.use_cases.payload.review = {
+		approved: true,
+		score: 100,
+		threshold: 85,
+		blocking_issues: [],
+		unmet_criteria: [],
+	};
+	const api = await installUseCaseReviewApi(page, { initialProject });
+	await seedAuthenticatedSession(page);
+	await page.goto(`/projects/${USE_CASE_PROJECT_ID}/${section}`);
+	await button(page, "Approve all").click();
+	const dialog = page.getByRole("dialog");
+	await expect(button(dialog, "Approve Use Cases")).toBeEnabled();
+	await expect(dialog.getByRole("region", { name: "Coverage needs review" })).toHaveCount(0);
+	expect(api.requests.review).toHaveLength(0);
+});
 
 test("a single-comment draft from before the upgrade resumes only its recorded decision", async ({ page }) => {
 	const api = await installUseCaseReviewApi(page);

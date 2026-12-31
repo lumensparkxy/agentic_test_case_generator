@@ -187,7 +187,69 @@ function ArtifactSummary({ project, snapshot, stageState, scenarioTotal, groupTo
 	);
 }
 
-function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, groupTotal, hasDrafts, generateOnApproval, approvalRecovery }) {
+function ApprovalCoverage({ snapshot, machineIssues }) {
+	const { review, coverage_plan: groups, coverage_metrics: metrics } = snapshot.payload || {};
+	const semantic = review?.semantic_assessment;
+	const structural = review?.structural_checks || review;
+	const plan = normalizeList(groups);
+	const issues = new Set(machineIssues);
+	for (const finding of normalizeList(semantic?.requirement_findings)) {
+		issues.add(`${finding.requirement_id} · “${finding.source_excerpt}” · Missing inputs ${finding.missing_endpoints.join(", ")}`);
+	}
+	for (const item of normalizeList(semantic?.items)) {
+		if (item.status !== "needs_review") continue;
+		const group = plan.find((group) => group.requirement_id === item.requirement_id);
+		if (!group?.scenarios?.some((scenario) => scenario.id === item.scenario_id)) continue;
+		for (const warning of normalizeList(item.warnings)) {
+			issues.add(`${item.requirement_id} · ${item.scenario_id} · ${warning}`);
+		}
+	}
+	if (!issues.size) return null;
+
+	const [first, ...remaining] = issues;
+	const ratio = metrics?.use_case_plan_coverage_ratio;
+	// Legacy findings identify requirements in prose. Match complete IDs, so REQ-2 never picks up REQ-202.
+	const referenced = new Set([...issues].flatMap((issue) => issue.split(/[^\w-]+/)));
+	const affected = plan.filter((group) => referenced.has(group.requirement_id));
+	return (
+		<section className="use-case-review-alert warning approval-coverage" aria-label="Coverage needs review">
+			<strong>Coverage needs review</strong>
+			<p>{first}</p>
+			<Disclosure>
+				<summary tabIndex={0}>Inspect coverage{remaining.length > 0 && ` (${remaining.length} more)`}</summary>
+				{remaining.map((issue) => (
+					<p key={issue}>{issue}</p>
+				))}
+				{affected.map((group) => (
+					<p key={group.requirement_id}>
+						<strong>{group.requirement_id}</strong> · {group.requirement_text}
+					</p>
+				))}
+				<p>
+					{ratio != null && <>Structural plan coverage {formatRatio(ratio)}. </>}
+					{structural.score != null && structural.threshold != null && (
+						<>
+							Structural score {structural.score} / threshold {structural.threshold}.{" "}
+						</>
+					)}
+					Structural checks measure how requirements are linked. Review the business behavior before approving.
+				</p>
+			</Disclosure>
+		</section>
+	);
+}
+
+function ReviewDecisionPanel({
+	stageState,
+	snapshot,
+	review,
+	scenarioTotal,
+	groupTotal,
+	hasDrafts,
+	generateOnApproval,
+	approvalRecovery,
+	machineIssues,
+}) {
 	const [dialogOpen, setDialogOpen] = useState(false);
 	const [commentEdited, setCommentEdited] = useState(false);
 	useEffect(() => {
@@ -352,6 +414,9 @@ function ReviewDecisionPanel({ stageState, snapshot, review, scenarioTotal, grou
 								</div>
 							) : null}
 
+							{review.decision === "approve" && snapshotMatches && !approvalBlocked && !review.isCommitted && (
+								<ApprovalCoverage snapshot={snapshot} machineIssues={machineIssues} />
+							)}
 							<fieldset className="use-case-decision-options" disabled={formDisabled}>
 								<legend>Choose a decision</legend>
 								<label className={review.decision === "approve" ? "selected" : ""}>
@@ -541,7 +606,8 @@ export default function UseCaseReviewWorkbench({
 	const coverageMetrics = getCoverageMetrics(payload.coverage_metrics, scenarioTotal, coveragePlan.length, mustHaveTotal);
 	const machineIssues = [
 		...new Set(
-			[...normalizeList(machineReview?.blocking_issues), ...normalizeList(machineReview?.unmet_criteria)]
+			[machineReview, machineReview?.structural_checks]
+				.flatMap((result) => [...normalizeList(result?.blocking_issues), ...normalizeList(result?.unmet_criteria)])
 				.map((issue) => `${issue || ""}`.trim())
 				.filter(Boolean)
 		),
@@ -685,6 +751,7 @@ export default function UseCaseReviewWorkbench({
 				</dl>
 			</Disclosure>
 			<ReviewDecisionPanel
+				machineIssues={machineIssues}
 				stageState={effectiveStageState}
 				snapshot={snapshot}
 				review={review}

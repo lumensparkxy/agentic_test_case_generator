@@ -191,6 +191,12 @@ test.describe("Use Cases review workbench", () => {
 		await expect(main.getByRole("table")).toBeVisible();
 		await expect(main.getByRole("button", { name: "Approve all", exact: true })).toBeEnabled();
 		await expect(humanReviewRegion(page)).toContainText("Pending human decision");
+		await openDecision(page);
+		const warning = decisionPanel(page).getByRole("region", { name: "Coverage needs review" });
+		await warning.getByText(/^Inspect coverage/).press("Enter");
+		await expect(warning.getByText(/REQ-101 .*from 1 to 8 inclusive.*Missing inputs 1, 8/)).toBeVisible();
+		await expect(approveButton(page)).toBeEnabled();
+		expect(await decisionPanel(page).evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
 		expect(api.requests.review).toHaveLength(0);
 	});
 
