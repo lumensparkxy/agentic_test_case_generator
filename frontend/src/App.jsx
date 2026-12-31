@@ -3133,8 +3133,7 @@ export default function App() {
 
 	const saveJiraConnection = async () => {
 		if (!jiraConnectionForm.baseUrl.trim() || !jiraConnectionForm.email.trim() || !jiraConnectionForm.apiToken.trim()) {
-			setStatus("Enter your JIRA Cloud URL, email, and API token before connecting.");
-			return;
+			return "Enter your JIRA Cloud URL, email, and API token before connecting.";
 		}
 		setIsSavingJiraConnection(true);
 		setStatus("Connecting to JIRA Cloud...");
@@ -3148,10 +3147,7 @@ export default function App() {
 					api_token: jiraConnectionForm.apiToken,
 				}),
 			});
-			if (!res.ok) {
-				const errorMessage = await parseApiError(res, "Failed to connect to JIRA");
-				throw new Error(errorMessage);
-			}
+			if (!res.ok) return "Could not connect to JIRA. Check your Cloud URL, email and API token and try again.";
 			const data = await res.json();
 			setJiraConnectionStatus(data || EMPTY_JIRA_CONNECTION_STATUS);
 			setJiraConnectionForm(buildJiraConnectionForm(data?.connection, currentUser));
@@ -3168,8 +3164,8 @@ export default function App() {
 					? `Connected to JIRA Cloud as ${connectedAs}. Loaded ${projects.length} JIRA project${projects.length === 1 ? "" : "s"}.`
 					: `Connected to JIRA Cloud as ${connectedAs}, but JIRA returned no browseable projects. If you expected to see a project like TheONE, check that this user has Browse Projects access.`
 			);
-		} catch (error) {
-			setStatus(`JIRA connection failed: ${error.message}`);
+		} catch {
+			return "Could not confirm the JIRA connection. Check your network and try again.";
 		} finally {
 			setIsSavingJiraConnection(false);
 		}
@@ -3202,8 +3198,7 @@ export default function App() {
 
 	const saveAzureDevOpsConnection = async () => {
 		if (!azureDevOpsConnectionForm.organizationUrl.trim() || !azureDevOpsConnectionForm.personalAccessToken.trim()) {
-			setStatus("Enter your Azure DevOps organization/project URL and PAT before connecting.");
-			return;
+			return "Enter your Azure DevOps organization/project URL and PAT before connecting.";
 		}
 		setIsSavingAzureDevOpsConnection(true);
 		setStatus("Connecting to Azure DevOps...");
@@ -3217,10 +3212,7 @@ export default function App() {
 					account_email: azureDevOpsConnectionForm.accountEmail.trim() || currentUser?.email || null,
 				}),
 			});
-			if (!res.ok) {
-				const errorMessage = await parseApiError(res, "Failed to connect to Azure DevOps");
-				throw new Error(errorMessage);
-			}
+			if (!res.ok) return "Could not connect to Azure DevOps. Check your organization URL and personal access token and try again.";
 			const data = await res.json();
 			setAzureDevOpsConnectionStatus(data || EMPTY_AZURE_DEVOPS_CONNECTION_STATUS);
 			setAzureDevOpsConnectionForm(buildAzureDevOpsConnectionForm(data?.connection, currentUser));
@@ -3239,8 +3231,8 @@ export default function App() {
 					? `Connected to Azure DevOps as ${connectedAs}. Loaded ${projects.length} project${projects.length === 1 ? "" : "s"}.`
 					: `Connected to Azure DevOps as ${connectedAs}, but no visible projects were returned.`
 			);
-		} catch (error) {
-			setStatus(`Azure DevOps connection failed: ${error.message}`);
+		} catch {
+			return "Could not confirm the Azure DevOps connection. Check your network and try again.";
 		} finally {
 			setIsSavingAzureDevOpsConnection(false);
 		}
