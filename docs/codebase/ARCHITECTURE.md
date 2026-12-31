@@ -512,6 +512,13 @@ a downstream project change marks the `reports` stage stale, report regeneration
 becomes the primary recommended action. The project workspace renders the latest
 report status and evidence IDs so the audit trail is visible after reload.
 
+Successful CSV, Excel and JSON downloads expose the verified file
+classification in `X-Export-Delivery-Kind` (`draft`, `approved` or
+`reviewed_design`). For project exports, `X-Export-Source-Revision` records the
+revision used to produce the file, before report publication advances the
+project revision. `X-Export-Report-ID` identifies the exact saved report.
+Retries return the original classification, source revision and report ID.
+
 Next-version execution flow:
 
 ```text

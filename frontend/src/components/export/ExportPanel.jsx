@@ -91,8 +91,9 @@ export default function ExportPanel({
 		<Surface as="section" className="panel">
 			<h2 className="panel-title">Export Test Cases</h2>
 			{download && (
-				<div className="workflow-result-notice success" role="status">
+				<div className="workflow-result-notice success" role="status" aria-label="Export receipt">
 					<p>{download.message}</p>
+					{Number.isInteger(download.sourceRevision) && <p>Source project revision {download.sourceRevision}</p>}
 					{suiteChangedAfterDownload && (
 						<>
 							<p>The saved test suite changed after this download.</p>
@@ -206,7 +207,13 @@ export default function ExportPanel({
 							<span className="export-icon" aria-hidden="true">
 								{item.icon}
 							</span>
-							<span className="export-label">{reviewedDesignAvailable ? `Export reviewed design as ${item.label}` : item.label}</span>
+							<span className="export-label">
+								{reviewedDesignAvailable
+									? `Export reviewed design as ${item.label}`
+									: exportRequiresOverride
+										? `Draft ${item.label}`
+										: item.label}
+							</span>
 							<span className="export-desc">{item.description}</span>
 						</Button>
 					))}

@@ -279,9 +279,15 @@ test.describe("Export approval gate", () => {
 			["CSV", "csv"],
 			["Excel Formatted", "xlsx"],
 		]) {
-			const button = page.getByRole("button", { name: new RegExp(label, "i") }).first();
+			const button = page.getByRole("button", { name: new RegExp(`^Draft ${label}`, "i") });
+			await expect(button).toContainText(`Draft ${label.split(" ")[0]}`);
 			const download = await Promise.all([page.waitForEvent("download"), button.click()]).then(([item]) => item);
 			expect(download.suggestedFilename()).toBe(`export-gate-zürich-qa_test-cases_2026-09-24T14-30-52-123Z.${extension}`);
+			const receipt = page.getByRole("status", { name: "Export receipt" });
+			await expect(receipt).toContainText(`Draft exported as ${label.split(" ")[0]}`);
+			await expect(receipt).toContainText(`Source project revision ${exportPayload.base_project_revision}`);
+			expect(exportPayload.draft_override_requested).toBe(true);
+			expect(exportPayload.draft_override_reason).toContain("Stakeholder review requested");
 			await expect(button).toBeEnabled();
 		}
 		expect(exportPayload.draft_override_requested).toBe(true);
@@ -304,7 +310,7 @@ test("export filenames handle missing and long international project names", () 
 	);
 });
 
-for (const reviewState of ["approved", "unavailable", "incomplete", "server-rejected", "delivery-lost"]) {
+for (const reviewState of ["approved", "unavailable", "incomplete", "server-rejected", "server-approved", "delivery-lost"]) {
 	const losesDelivery = reviewState === "delivery-lost";
 	test(`saved ${reviewState} suite exports with snapshot identity`, { tag: losesDelivery ? "@p1" : [] }, async ({ page }, testInfo) => {
 		const cases = [
@@ -318,7 +324,11 @@ for (const reviewState of ["approved", "unavailable", "incomplete", "server-reje
 		const approved = ["approved", "server-rejected", "delivery-lost"].includes(reviewState);
 		const project = structuredClone(PROJECT);
 		project.current_revision = 7;
-		project.stage_state.test_cases = { current_snapshot_id: "tests-saved", approved: reviewState !== "unavailable", stale: false };
+		project.stage_state.test_cases = {
+			current_snapshot_id: "tests-saved",
+			approved: reviewState !== "unavailable" && reviewState !== "server-approved",
+			stale: false,
+		};
 		project.current_snapshots.test_cases = {
 			snapshot_id: "tests-saved",
 			stage: "test_cases",
@@ -370,7 +380,8 @@ for (const reviewState of ["approved", "unavailable", "incomplete", "server-reje
 					if (attempts.length === 2) return route.abort("failed");
 					return jsonResponse(route, receipt, 200, { "content-disposition": "attachment; filename=test_cases.json" });
 				}
-				const draft = exported.draft_override_requested;
+				// A conservative older client may request an override when the server has verified approval.
+				const draft = exported.draft_override_requested && reviewState !== "server-approved";
 				project.current_revision += 1;
 				project.stage_state.reports = { current_snapshot_id: "report-saved", approved: !draft, stale: false };
 				project.current_snapshots.reports = {
@@ -388,7 +399,12 @@ for (const reviewState of ["approved", "unavailable", "incomplete", "server-reje
 					audit_metadata: { schema_version: 1, snapshot_id: exported.source_snapshot_id, is_draft: draft },
 				};
 				if (losesDelivery) receipt = document;
-				return jsonResponse(route, document, 200, { "content-disposition": "attachment; filename=test_cases.json" });
+				return jsonResponse(route, document, 200, {
+					"content-disposition": "attachment; filename=test_cases.json",
+					"X-Export-Delivery-Kind": draft ? "draft" : "approved",
+					"X-Export-Source-Revision": String(exported.base_project_revision),
+					"Access-Control-Expose-Headers": "X-Export-Delivery-Kind, X-Export-Source-Revision",
+				});
 			}
 			return jsonResponse(route, {});
 		});
@@ -398,6 +414,7 @@ for (const reviewState of ["approved", "unavailable", "incomplete", "server-reje
 		if (reviewState === "server-rejected") {
 			await downloadButton.click();
 			await expect(page.getByText("Export failed: Saved coverage is incomplete.", { exact: false }).first()).toBeVisible();
+			await expect(page.getByRole("status", { name: "Export receipt" })).toHaveCount(0);
 			for (const width of [1488, 390]) {
 				await page.setViewportSize({ width, height: 900 });
 				await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -416,6 +433,7 @@ for (const reviewState of ["approved", "unavailable", "incomplete", "server-reje
 		if (losesDelivery) {
 			await downloadButton.click();
 			await expect(page.getByRole("alert").filter({ hasText: "The export could not be confirmed" })).toBeVisible();
+			await expect(page.getByRole("status", { name: "Export receipt" })).toHaveCount(0);
 			expect(attempts).toHaveLength(2);
 		}
 		const downloadPromise = page.waitForEvent("download");
@@ -429,13 +447,18 @@ for (const reviewState of ["approved", "unavailable", "incomplete", "server-reje
 		expect(document.test_cases[0].id).toBe("TC-SAVED");
 		expect(exported.base_project_revision).toBe(7);
 		expect(exported.draft_override_requested).toBe(!approved || reviewState === "server-rejected");
-		expect(document.audit_metadata.is_draft).toBe(exported.draft_override_requested);
+		expect(document.audit_metadata.is_draft).toBe(exported.draft_override_requested && reviewState !== "server-approved");
+		const confirmation = page.getByRole("status", { name: "Export receipt" });
+		await expect(confirmation).toContainText(
+			document.audit_metadata.is_draft ? "Draft exported as JSON" : "Approved suite exported as JSON"
+		);
+		await expect(confirmation).toContainText("Source project revision 7");
 		if (losesDelivery) {
 			expect(attempts[0].id).toBeTruthy();
 			expect(attempts).toEqual(Array(3).fill(attempts[0]));
 			expect(project.current_revision).toBe(8);
 		}
-		const reportState = exported.draft_override_requested ? "Needs attention" : "Complete";
+		const reportState = document.audit_metadata.is_draft ? "Needs attention" : "Complete";
 		const reportsLink = page.getByRole("link", { name: `Reports, ${reportState}`, exact: true });
 		await expect(reportsLink).toHaveAttribute("aria-current", "page");
 		await page.reload();

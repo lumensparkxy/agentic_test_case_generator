@@ -829,6 +829,6 @@ test.describe("Orchestrator lifecycle validation", () => {
 		await task.getByRole("button", { name: /^Open (Requirements|Use Cases|Test Cases|Automation|Reports)$/i }).click();
 		await expect(page.getByRole("heading", { name: /^Export Test Cases$/ })).toBeVisible();
 		await page.getByRole("button", { name: /JSON/i }).click();
-		await expect(page.getByText(/Exported to JSON successfully/i)).toBeVisible();
+		await expect(page.getByRole("status", { name: "Export receipt" })).toContainText("Approved suite exported as JSON");
 	});
 });

@@ -8,6 +8,8 @@ from .test_cases import TestCase
 
 
 EXPORT_REPORT_ID_HEADER = "X-Export-Report-ID"
+EXPORT_DELIVERY_KIND_HEADER = "X-Export-Delivery-Kind"
+EXPORT_SOURCE_REVISION_HEADER = "X-Export-Source-Revision"
 
 
 class JiraExportInput(BaseModel):
