@@ -2,6 +2,7 @@ from pathlib import Path
 import asyncio
 import json
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -9,11 +10,12 @@ from google.genai import types
 from google.genai.models import AsyncModels
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from evaluate_argon import ARGON, CONFLICT_PROFILES, PROFILES, conflict_fixtures, fixtures, sample, trial_matrix
+from evaluate_argon import ARGON, CONFLICT_PROFILES, PROFILES, blind_packets, conflict_fixtures, fixtures, sample, trial_matrix, write_json
 from evaluate_guidance import collect_usage, payload_for
-from review_argon import Review, score
+from review_argon import Review, review_packet, score, summarize
 from app.agents.context_evidence import prepare_context_evidence
 from app.agents.evaluation_limits import EvaluationLimits
+from app.config import DEFAULT_MODEL_NAME
 
 
 class ArgonEvaluationTests(unittest.TestCase):
@@ -88,6 +90,32 @@ class ArgonEvaluationTests(unittest.TestCase):
             for marker in spec["evidence_markers"].values():
                 self.assertNotIn(marker, current)
                 self.assertIn(marker, expanded)
+
+    def test_blind_review_uses_and_records_the_default_reviewer(self):
+        packet = {"blind_id": "sample", "cases": [{"id": "TC-1"}], "requirements": [{"id": "R1"}], "answer_key": {"R1": "Approve"}}
+        with patch("review_argon.get_settings") as settings, patch("review_argon.genai.Client") as client:
+            settings.return_value.model_name = ARGON
+            generate = client.return_value.__enter__.return_value.models.generate_content
+            generate.return_value.candidates = []
+            review = review_packet(packet)
+        self.assertEqual(generate.call_args.kwargs["model"], DEFAULT_MODEL_NAME)
+        self.assertEqual(review["reviewer"], DEFAULT_MODEL_NAME)
+
+    def test_summary_preserves_the_saved_reviewer_and_rejects_mixed_models(self):
+        with TemporaryDirectory() as folder:
+            trial = Path(folder)
+            index = []
+            for profile in ("flash-expanded", "argon-expanded"):
+                filename = f"{profile}.json"
+                write_json(trial / filename, {"mode": "worker_failed", "results": []})
+                index.append({"fixture": "directory", "profile": profile, "repeat": 1, "file": filename})
+            blind_packets(trial, index)
+            packets = json.loads((trial / "blind-packets.json").read_text())
+            reviews = [{**review_packet(packet), "reviewer": "gemini-3.7-flash"} for packet in packets]
+            self.assertEqual(summarize(trial, reviews)["reviewer"], "gemini-3.7-flash")
+            reviews[1]["reviewer"] = DEFAULT_MODEL_NAME
+            with self.assertRaisesRegex(ValueError, "same reviewer model"):
+                summarize(trial, reviews)
 
     def test_blind_review_tracks_multiple_obligations_to_one_source(self):
         packet = {

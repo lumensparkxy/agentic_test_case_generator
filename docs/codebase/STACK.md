@@ -27,7 +27,7 @@ generated client submission outputs.
 | `uvicorn` | `>=0.52.3` | ASGI server for local and container backend runs | `backend/requirements.txt`, `backend/Dockerfile` |
 | `pydantic` | `>=2.13.4` | Request, response, workflow, billing, integration, and execution models | `backend/requirements.txt`, `backend/app/models.py` |
 | `google-adk` | `>=2.7.1,<3.0` | Multi-agent requirement/test-case workflows | `backend/requirements.txt`, `backend/app/adk_client.py`, `backend/app/agents/test_case_agent.py` |
-| `google-genai` | `>=2.18.1,<3.0` | Gemini API calls for agent and automation generation | `backend/requirements.txt`, `backend/app/agents/automation_agent.py` |
+| `google-genai` | `>=2.34.0,<3.0` | Gemini API calls for agent and automation generation | `backend/requirements.txt`, `backend/app/agents/automation_agent.py` |
 | `firebase-admin` | `>=7.5.0` | Firebase ID token verification and Firestore client access | `backend/requirements.txt`, `backend/app/auth/firebase_auth.py`, `backend/app/services/firebase_admin.py` |
 | `PyJWT` | `>=2.13.0` | Backend-issued legacy/local JWT support and E2E helper token minting | `backend/requirements.txt`, `backend/app/auth/jwt_auth.py`, `scripts/e2e_playwright_workflow.py` |
 | `google-auth` | `>=2.56.3` | Google credential verification for `/auth/google/login` | `backend/requirements.txt`, `backend/app/auth/google_auth.py` |

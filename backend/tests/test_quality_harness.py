@@ -8,7 +8,7 @@ import unittest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[2] / "scripts")]
 import evaluate_guidance as evaluation
-from app.config import get_settings, model_scope
+from app.config import DEFAULT_MODEL_NAME, get_settings, model_scope
 from app.agents.context_evidence import MAX_CONTEXT_CHARS, prepare_context_evidence
 from app.agents.test_case_agent import (
     _build_generation_pipeline,
@@ -33,7 +33,7 @@ class QualityHarnessTests(unittest.TestCase):
         self.assertIn(marker, prepare_context_evidence([requirement], context))
         with evaluation_limits_scope(EvaluationLimits(context_chars=128_000, case_output_tokens=256_000)):
             self.assertNotIn(marker, prepare_context_evidence([requirement], context))
-            for model, expected in (("gemini-4-argon", 256_000), ("gemini-3.8-flash", 20_000)):
+            for model, expected in (("gemini-4-argon", 256_000), ("gemini-3.8-flash", 20_000), (DEFAULT_MODEL_NAME, 20_000)):
                 agent = _build_test_case_generator_agent(model, "R", "context", "template")
                 self.assertEqual(agent.generate_content_config.max_output_tokens, expected)
         self.assertIn(marker, prepare_context_evidence([requirement], context))
