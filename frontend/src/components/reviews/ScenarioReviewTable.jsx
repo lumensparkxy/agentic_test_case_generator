@@ -16,9 +16,59 @@ const COLUMNS = [
 ];
 const STATUSES = { needs_review: "Needs review", approved: "Approved", request_changes: "Changes requested" };
 const keyFor = (group, scenario) => JSON.stringify([group.requirement_id, scenario.id]);
-export function scenarioReview(group, scenario, state, snapshotId) {
+const sameReview = (a, b) =>
+	a?.status === b.status &&
+	a.quality_flags.length === b.quality_flags.length &&
+	a.quality_flags.every((flag) => b.quality_flags.includes(flag));
+const describeReview = (value) => [STATUSES[value.status], ...value.quality_flags].join(" · ");
+const reviewPayload = ({ requirement_id, scenario_id, status, quality_flags }) => ({ requirement_id, scenario_id, status, quality_flags });
+
+function ReviewComparison({ entries, resolve, stale }) {
+	return (
+		<section className="scenario-comparisons" aria-label="Compare unsaved reviews">
+			<p role="alert">Project changed while you were editing. Compare each unsaved review before saving.</p>
+			{entries.map(({ key, draft, saved }) => {
+				const unchanged = sameReview(draft.original, saved);
+				const matches = sameReview(draft, saved);
+				const blocked = stale && draft.status === "approved";
+				const action = unchanged ? "Reapply edit" : "Keep my edit";
+				return (
+					<div role="group" aria-label={`Compare ${draft.scenario_id}`} key={key}>
+						<strong>{draft.scenario_id}</strong>
+						<p>Saved · {describeReview(saved)}</p>
+						<p>Your edit · {describeReview(draft)}</p>
+						<p>
+							{blocked
+								? "This plan is stale. Discard this approval or regenerate the plan before approving."
+								: matches
+									? "Already saved. Discard the local copy."
+									: unchanged
+										? "The saved row is unchanged. Reapply your edit, then save when ready."
+										: "Keeping your edit will replace the saved status and flags when you save."}
+						</p>
+						{!matches && !blocked && (
+							<Button
+								size="compact"
+								variant="secondary"
+								aria-label={`${action} for ${draft.scenario_id}`}
+								onClick={() => resolve(key, saved)}
+							>
+								{action}
+							</Button>
+						)}
+						<Button size="compact" variant="plain" aria-label={`Discard edit for ${draft.scenario_id}`} onClick={() => resolve(key)}>
+							Discard edit
+						</Button>
+					</div>
+				);
+			})}
+		</section>
+	);
+}
+
+function scenarioReview(key, state, snapshotId) {
 	const stored = state?.metadata?.scenario_reviews;
-	const item = stored?.snapshot_id === snapshotId ? stored.items?.[keyFor(group, scenario)] : null;
+	const item = stored?.snapshot_id === snapshotId ? stored.items?.[key] : null;
 	const legacy = state?.metadata?.latest_human_review;
 	return (
 		item || {
@@ -49,8 +99,18 @@ export default function ScenarioReviewTable({
 	const setStatusFilter = (statusFilter) => recovery.setValue((old) => ({ ...old, statusFilter }));
 	const setFlagFilters = (flagFilters) => recovery.setValue((old) => ({ ...old, flagFilters }));
 	const [attemptedDrafts, setAttemptedDrafts] = useState(null);
-	const dirty = Object.keys(drafts).length > 0;
-	const conflict = dirty && draftRevision !== revision;
+	const draftCount = Object.keys(drafts).length;
+	const dirty = draftCount > 0;
+	// Reconcile all edits, including ones hidden by search or filters. Older drafts
+	// lack an original value and therefore require an explicit choice.
+	const pending = Object.entries(drafts)
+		.filter(([, draft]) => (draft.revision ?? draftRevision) !== revision || (state?.stale && draft.status === "approved"))
+		.map(([key, draft]) => ({
+			key,
+			draft,
+			saved: scenarioReview(key, state, snapshot.snapshot_id),
+		}));
+	const conflict = pending.length > 0;
 	const disabled =
 		review.isSubmitting || review.isReloading || review.status === "refresh_error" || review.status === "conflict" || conflict;
 	const rows = groups
@@ -60,7 +120,7 @@ export default function ScenarioReviewTable({
 				const findings = assessment?.items?.find(
 					(item) => item.requirement_id === group.requirement_id && item.scenario_id === scenario.id
 				);
-				return { group, scenario, key, findings, value: drafts[key] || scenarioReview(group, scenario, state, snapshot.snapshot_id) };
+				return { group, scenario, key, findings, value: drafts[key] || scenarioReview(key, state, snapshot.snapshot_id) };
 			})
 		)
 		.filter(
@@ -74,34 +134,48 @@ export default function ScenarioReviewTable({
 	const approved = allGroups.reduce(
 		(total, group) =>
 			total +
-			(group.scenarios || []).filter((scenario) => scenarioReview(group, scenario, state, snapshot.snapshot_id).status === "approved")
-				.length,
+			(group.scenarios || []).filter(
+				(scenario) => scenarioReview(keyFor(group, scenario), state, snapshot.snapshot_id).status === "approved"
+			).length,
 		0
 	);
 	const total = allGroups.reduce((count, group) => count + (group.scenarios || []).length, 0);
 	const change = (row, values) => {
-		setDrafts((previous) => ({
-			...previous,
-			[row.key]: {
-				requirement_id: row.group.requirement_id,
-				scenario_id: row.scenario.id,
-				status: row.value.status,
-				quality_flags: row.value.quality_flags,
-				...values,
-			},
-		}));
+		const saved = scenarioReview(row.key, state, snapshot.snapshot_id);
+		const edited = {
+			requirement_id: row.group.requirement_id,
+			scenario_id: row.scenario.id,
+			status: row.value.status,
+			quality_flags: row.value.quality_flags,
+			original: { status: saved.status, quality_flags: saved.quality_flags },
+			revision,
+			...values,
+		};
+		if (sameReview(edited, saved)) resolve(row.key);
+		else setDrafts((previous) => ({ ...previous, [row.key]: edited }));
 	};
 	// A whole-plan error shares this hook, but only the same attempted row edits can be retried.
 	const retryable = dirty && !disabled && attemptedDrafts === drafts && review.status === "error";
-	const clearDrafts = () =>
+	const clearDrafts = (key) =>
 		recovery.clear({
 			matches: (draft) => draft.revision === draftRevision && JSON.stringify(draft.items) === JSON.stringify(drafts),
-			retain: (draft) => ({ ...draft, items: {} }),
+			retain: (draft) => {
+				const items = key ? { ...draft.items } : {};
+				if (key) delete items[key];
+				return { ...draft, items };
+			},
 		});
+	const resolve = (key, saved) => {
+		if (!saved) return clearDrafts(key);
+		setDrafts((previous) => ({
+			...previous,
+			[key]: { ...previous[key], revision, original: { status: saved.status, quality_flags: saved.quality_flags } },
+		}));
+	};
 	const save = async () => {
 		if (!dirty || disabled) return;
 		setAttemptedDrafts(drafts);
-		const response = await review.submit({ scenarioReviews: Object.values(drafts) });
+		const response = await review.submit({ scenarioReviews: Object.values(drafts).map(reviewPayload) });
 		if (response) clearDrafts();
 	};
 	return (
@@ -133,11 +207,13 @@ export default function ScenarioReviewTable({
 					</Button>
 				) : null}
 				<p role="status" className="scenario-review-count">
-					{approved} of {total} approved · Showing {rows.length} scenarios{dirty ? ` · ${Object.keys(drafts).length} unsaved reviews` : ""}
+					{dirty && "Saved · "}
+					{approved} of {total} approved · Showing {rows.length} scenarios
+					{dirty ? ` · ${draftCount} unsaved ${draftCount === 1 ? "review" : "reviews"}` : ""}
 				</p>
 				{dirty ? (
 					<>
-						<Button variant="secondary" size="compact" disabled={review.isSubmitting || review.isReloading} onClick={clearDrafts}>
+						<Button variant="secondary" size="compact" disabled={review.isSubmitting || review.isReloading} onClick={() => clearDrafts()}>
 							Discard edits
 						</Button>
 						<Button size="compact" disabled={disabled} onClick={() => void save()}>
@@ -150,9 +226,17 @@ export default function ScenarioReviewTable({
 					</Button>
 				) : null}
 			</div>
-			{conflict || retryable || ["conflict", "refresh_error"].includes(review.status) ? (
+			{conflict && !review.isSubmitting && !review.isReloading && !["conflict", "refresh_error"].includes(review.status) && (
+				<ReviewComparison entries={pending} resolve={resolve} stale={state?.stale} />
+			)}
+			{retryable || ["conflict", "refresh_error"].includes(review.status) ? (
 				<Alert tone="warning" role="alert">
-					<p>{conflict ? "Project changed while you were editing. Reload and review the latest version before saving." : review.error}</p>
+					<p>{review.error}</p>
+					{dirty && review.status === "conflict" && (
+						<Button variant="secondary" disabled={review.isReloading} onClick={() => void review.reloadLatest()}>
+							Reload and compare
+						</Button>
+					)}
 					{retryable ? (
 						<Button variant="secondary" onClick={() => void save()}>
 							Retry saving reviews
@@ -195,7 +279,10 @@ export default function ScenarioReviewTable({
 									return (
 										<Fragment key={row.key}>
 											<tr className="scenario-review-row" data-expanded={expanded}>
-												<th scope="row">{row.scenario.id}</th>
+												<th scope="row">
+													{row.scenario.id}
+													{drafts[row.key] && <span className="scenario-unsaved">Unsaved</span>}
+												</th>
 												<td>
 													<ReviewRowToggle
 														expanded={expanded}
