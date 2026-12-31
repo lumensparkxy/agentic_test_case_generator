@@ -117,6 +117,11 @@
 	grid-column: 1 / -1;
 }
 
+/* Keep the validation message immediately below the input on short panels. */
+.jira-connection-token-group > .helper-text {
+	order: 1;
+}
+
 .jira-inline-action {
 	align-self: end;
 }

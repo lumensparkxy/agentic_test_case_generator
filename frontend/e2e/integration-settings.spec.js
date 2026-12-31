@@ -33,12 +33,15 @@ for (const width of [390, 1440]) {
 			const submit = card.getByRole("button", { name: `Connect ${name}` });
 			const error = card.getByRole("alert");
 			await submit.click();
-			await expect(error).toContainText(`Enter your ${name}`);
+			await expect(error).toHaveCount(2);
+			await expect(error.first()).toHaveText(`Enter your ${urlLabel}.`);
+			await expect(card.getByRole("textbox", { name: urlLabel })).toBeFocused();
 			expect(posts).toBe(0);
 			await card.getByRole("textbox", { name: urlLabel }).fill("https://example.test");
-			await expect(error).toHaveCount(0);
-			const token = card.locator("input[type=password]");
+			await expect(error).toHaveCount(1);
+			const token = card.getByLabel(name === "JIRA" ? "JIRA API token" : "Azure DevOps PAT", { exact: true });
 			await token.fill("synthetic-token");
+			await expect(error).toHaveCount(0);
 			await submit.click();
 			await expect(error).toContainText(`Could not connect to ${name}`);
 			await expect(dialog).not.toContainText("synthetic-token");

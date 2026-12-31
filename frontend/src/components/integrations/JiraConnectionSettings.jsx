@@ -9,6 +9,8 @@ export default function JiraConnectionSettings({
 	error,
 	clearError,
 	actionsRef,
+	formRef,
+	fieldErrors,
 	authActionDisabled,
 	isSavingJiraConnection,
 	isJiraConnectionLoading,
@@ -38,33 +40,36 @@ export default function JiraConnectionSettings({
 				</div>
 			) : null}
 			{!jiraConnected ? (
-				<div className="panel-form two-cols jira-connection-form" onChangeCapture={clearError}>
-					<Field className="form-group">
+				<div ref={formRef} className="panel-form two-cols jira-connection-form" onChangeCapture={clearError}>
+					<Field error={fieldErrors.baseUrl} className="form-group">
 						<label>JIRA base URL</label>
 						<Input
+							required
 							placeholder="https://your-team.atlassian.net"
 							value={jiraConnectionForm.baseUrl}
 							onChange={(event) => setJiraConnectionForm((prev) => ({ ...prev, baseUrl: event.target.value }))}
 						/>
 					</Field>
-					<Field className="form-group">
+					<Field error={fieldErrors.email} className="form-group">
 						<label>JIRA email</label>
 						<Input
+							required
 							type="email"
 							placeholder="qa@company.com"
 							value={jiraConnectionForm.email}
 							onChange={(event) => setJiraConnectionForm((prev) => ({ ...prev, email: event.target.value }))}
 						/>
 					</Field>
-					<div className="form-group jira-connection-token-group">
+					<Field error={fieldErrors.apiToken} className="form-group jira-connection-token-group">
 						<label>JIRA API token</label>
 						<Input
+							required
 							type="password"
 							placeholder="Paste your Atlassian API token"
 							value={jiraConnectionForm.apiToken}
 							onChange={(event) => setJiraConnectionForm((prev) => ({ ...prev, apiToken: event.target.value }))}
 						/>
-					</div>
+					</Field>
 					<div ref={actionsRef} className="panel-form button-row jira-connection-actions">
 						{error && (
 							<Alert role="alert" tone="danger">

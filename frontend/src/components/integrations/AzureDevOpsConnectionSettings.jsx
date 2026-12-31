@@ -9,6 +9,8 @@ export default function AzureDevOpsConnectionSettings({
 	error,
 	clearError,
 	actionsRef,
+	formRef,
+	fieldErrors,
 	authActionDisabled,
 	isSavingAzureDevOpsConnection,
 	isAzureDevOpsConnectionLoading,
@@ -41,10 +43,11 @@ export default function AzureDevOpsConnectionSettings({
 				</div>
 			) : null}
 			{!azureDevOpsConnected ? (
-				<div className="panel-form two-cols jira-connection-form" onChangeCapture={clearError}>
-					<Field className="form-group">
+				<div ref={formRef} className="panel-form two-cols jira-connection-form" onChangeCapture={clearError}>
+					<Field error={fieldErrors.organizationUrl} className="form-group">
 						<label>Azure DevOps organization or project URL</label>
 						<Input
+							required
 							placeholder="https://dev.azure.com/{organization}/{project}"
 							value={azureDevOpsConnectionForm.organizationUrl}
 							onChange={(event) => setAzureDevOpsConnectionForm((prev) => ({ ...prev, organizationUrl: event.target.value }))}
@@ -59,9 +62,10 @@ export default function AzureDevOpsConnectionSettings({
 							onChange={(event) => setAzureDevOpsConnectionForm((prev) => ({ ...prev, accountEmail: event.target.value }))}
 						/>
 					</Field>
-					<div className="form-group jira-connection-token-group">
+					<Field error={fieldErrors.personalAccessToken} className="form-group jira-connection-token-group">
 						<label>Azure DevOps PAT</label>
 						<Input
+							required
 							type="password"
 							placeholder="Paste your Azure DevOps Personal Access Token"
 							value={azureDevOpsConnectionForm.personalAccessToken}
@@ -71,7 +75,7 @@ export default function AzureDevOpsConnectionSettings({
 							Use a minimal PAT with Project/team read and Work Items read/write scopes. Microsoft app sign-in is separate from Azure DevOps
 							API access.
 						</span>
-					</div>
+					</Field>
 					<div ref={actionsRef} className="panel-form button-row jira-connection-actions">
 						{error && (
 							<Alert role="alert" tone="danger">
