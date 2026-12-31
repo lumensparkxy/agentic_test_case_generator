@@ -7153,7 +7153,7 @@ export default function App() {
 																			? savedSuite
 																			: null
 																	}
-																	savedSuiteStale={Boolean(testCaseStageState.stale)}
+																	savedSuiteStale={savedSuiteSourcesStale}
 																	navigate={navigate}
 																	onOpenCitation={openFindingCitation}
 																	returnCitation={findingCitationReturn}
@@ -7323,7 +7323,11 @@ export default function App() {
 													onClick={reviewExportPath ? () => navigate(reviewExportPath) : goNext}
 													disabled={testCases.length === 0}
 												>
-													{reviewExportPath ? "Continue to export" : "Next"}
+													{reviewExportPath
+														? exportGateLocked && hasSavedDesignFindings
+															? "View export options"
+															: "Continue to export"
+														: "Next"}
 												</Button>
 											</div>
 										</section>

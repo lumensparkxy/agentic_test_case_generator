@@ -6,6 +6,7 @@ import RouteLink from "../../app/RouteLink";
 import { buildSavedCasePath, createSavedCasePathResolver } from "../../app/savedCaseLinks";
 import { buildProjectWorkspacePath } from "../../app/workflowRoutes";
 import { requiresIndependentReview } from "./improvementFindings";
+import { findActiveSavedCase } from "./prioritySavedCases";
 import "./BusinessCoverageSummary.css";
 
 const RECORDED_STATUS = {
@@ -27,8 +28,7 @@ function groupBehaviors(obligations) {
 	return requirements;
 }
 
-function GroupedAssessment({ assessment, projectId, savedSuite, onOpenCitation, onViewCase }) {
-	const requirements = groupBehaviors(assessment.obligations || []);
+function savedCitations(projectId, savedSuite) {
 	const casePath = createSavedCasePathResolver(projectId, savedSuite);
 	const savedCases = new Map((savedSuite?.payload?.test_cases || []).map((item) => [item.id, item]));
 	const cite = (evidence) => {
@@ -43,6 +43,12 @@ function GroupedAssessment({ assessment, projectId, savedSuite, onOpenCitation, 
 			? buildSavedCasePath(projectId, savedSuite.snapshot_id, testCase.id, evidence.step)
 			: "";
 	};
+	return { cite, savedCases, casePath };
+}
+
+function GroupedAssessment({ assessment, citations, onOpenCitation, onViewCase, reviewCases }) {
+	const requirements = groupBehaviors(assessment.obligations || []);
+	const { cite, savedCases, casePath } = citations;
 	const citationLink = (path, key, reference) => (
 		<RouteLink to={path} navigate={() => onOpenCitation(path, key)} data-finding-citation={key} aria-label={`Open saved case ${reference}`}>
 			{reference}
@@ -62,10 +68,7 @@ function GroupedAssessment({ assessment, projectId, savedSuite, onOpenCitation, 
 									<List variant="grouped">
 										{rows.map(({ row, index }) => {
 											const status = RECORDED_STATUS[row.status] || RECORDED_STATUS.unknown;
-											const reviewCaseIds =
-												row.status === "unmet" && onViewCase
-													? [...new Set((row.evidence || []).filter(cite).map((step) => step.test_case_id))]
-													: [];
+											const reviewCaseIds = reviewCases.get(row) || [];
 											return (
 												<ListItem key={index} className="business-behavior-record">
 													<Badge tone={status.tone}>{status.label}</Badge>
@@ -179,6 +182,21 @@ export default function BusinessCoverageSummary({
 		return () => window.cancelAnimationFrame(frame);
 	}, [returnCitation]);
 	const designStatus = assessment?.design_status ?? assessment?.status;
+	const citations = savedCitations(projectId, savedSuite);
+	const reviewCases = new Map();
+	if (grouped && savedSuite && !savedSuiteStale && designStatus === "incomplete" && onViewCase) {
+		for (const row of assessment.obligations || []) {
+			if (row.status !== "unmet") continue;
+			const ids = new Set((row.evidence || []).filter(citations.cite).map((step) => step.test_case_id));
+			reviewCases.set(
+				row,
+				[...ids].filter((id) => findActiveSavedCase(savedSuite, id)?.artifact_version_id)
+			);
+		}
+	}
+	// Lead with an actionable obligation, keeping other actions beside their evidence.
+	const [first, cases] = [...reviewCases].find(([, ids]) => ids.length) || reviewCases.entries().next().value || [];
+	reviewCases.delete(first);
 	const scope =
 		assessment?.scope === "whole_requirements"
 			? "Whole requirements"
@@ -187,6 +205,20 @@ export default function BusinessCoverageSummary({
 				: null;
 	return (
 		<section aria-label="Business coverage assessment" ref={coverageRef}>
+			{first && (
+				<section className="business-check" aria-label="Missing business check">
+					<strong>
+						{first.requirement_id} · {first.obligation}
+					</strong>
+					{first.reason && <p>{first.reason}</p>}
+					{cases.map((id) => (
+						<Button key={id} size="compact" onClick={() => onViewCase(id)}>
+							Open {id} in Review
+						</Button>
+					))}
+					<p>The quality score rates test structure, steps and expected results. A missing business check can still block export.</p>
+				</section>
+			)}
 			<p>
 				Business coverage:{" "}
 				{designStatus === "assessed_complete" ? "assessed complete" : designStatus === "incomplete" ? "incomplete" : "unverified"}. Human
@@ -212,8 +244,8 @@ export default function BusinessCoverageSummary({
 							{assessment.reason && <p>{assessment.reason}</p>}
 							<GroupedAssessment
 								assessment={assessment}
-								projectId={projectId}
-								savedSuite={savedSuite}
+								citations={citations}
+								reviewCases={reviewCases}
 								onOpenCitation={onOpenCitation}
 								onViewCase={onViewCase}
 							/>

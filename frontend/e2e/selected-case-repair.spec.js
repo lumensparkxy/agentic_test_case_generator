@@ -30,7 +30,7 @@ const target = {
 	step_numbers: [1],
 };
 
-async function setup(page, { loseReply = false, interrupted = false, holdPost = false } = {}) {
+async function setup(page, { loseReply = false, interrupted = false, holdPost = false, evidence = "current" } = {}) {
 	const project = useCaseProjectFixture({ reviewState: "approved", name: "Checkout repair" });
 	project.current_snapshots.requirements.payload.requirements[0].text = sourceQuote;
 	const plan = project.current_snapshots.use_cases;
@@ -105,7 +105,7 @@ async function setup(page, { loseReply = false, interrupted = false, holdPost = 
 		project.current_snapshots.test_cases = suite;
 		project.stage_state.test_cases = {
 			current_snapshot_id: suite.snapshot_id,
-			approved: false,
+			approved: suite.approved,
 			stale: false,
 			operation: suite.operation,
 			metadata: suite.metadata,
@@ -119,8 +119,21 @@ async function setup(page, { loseReply = false, interrupted = false, holdPost = 
 		cases: [original, sibling],
 		review: target.reason,
 	});
+	const assessment = before.payload.substantive_assessment;
+	const [obligation] = assessment.obligations;
+	if (evidence === "missing") obligation.evidence = [];
+	if (evidence === "mismatched") obligation.evidence[0].expected = "An earlier version of the confirmation appears.";
+	if (evidence === "complete") {
+		const reason = "The saved case checks the order identifier.";
+		original.steps[0].expected = addedAssertion;
+		Object.assign(obligation, { status: "covered", reason, evidence: [{ test_case_id: caseId, ...original.steps[0] }] });
+		Object.assign(assessment, { status: "assessed_complete", reason });
+		Object.assign(before.payload.review, { approved: true, blocking_issues: [] });
+		before.approved = true;
+		before.payload.approved = true;
+	}
 	saveSuite(before);
-	if (interrupted) project.stage_state.test_cases.stale = true;
+	if (interrupted || evidence === "stale") project.stage_state.test_cases.stale = true;
 
 	const errors = [];
 	const writes = [];
@@ -187,7 +200,7 @@ async function setup(page, { loseReply = false, interrupted = false, holdPost = 
 				json: {
 					enabled: true,
 					blocked: Boolean(attempt),
-					targets: !interrupted && !result && matchesCase ? [target] : [],
+					targets: evidence === "current" && !interrupted && !result && matchesCase ? [target] : [],
 					attempt,
 					result: requestedResult,
 				},
@@ -268,7 +281,7 @@ async function setup(page, { loseReply = false, interrupted = false, holdPost = 
 test.describe("Exact selected case repair", () => {
 	test.skip(!enabled, "Requires the opt-in workspace and continuation");
 
-	test("opens a hidden finding for scoped repair and restores the filtered case selection", async ({ page }, testInfo) => {
+	test("opens the missing business check from the summary and restores the filtered case selection", async ({ page }, testInfo) => {
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const api = await setup(page);
 		const originalCases = api.savedCases();
@@ -286,9 +299,20 @@ test.describe("Exact selected case repair", () => {
 		const openFindingCase = async () => {
 			await findingsEntry.press("Enter");
 			const coverage = page.getByRole("region", { name: "Business coverage assessment", exact: true });
-			const disclosure = coverage.getByText("Source obligations and prerequisites", { exact: true });
-			if (!(await disclosure.evaluate((summary) => summary.parentElement.open))) await disclosure.press("Enter");
-			await coverage.getByRole("button", { name: `Open ${caseId} in Review`, exact: true }).press("Enter");
+			const summary = coverage.getByRole("region", { name: "Missing business check", exact: true });
+			await expect(summary).toBeVisible();
+			await expect(coverage.getByText("Source obligations and prerequisites", { exact: true })).toBeVisible();
+			await expect(coverage.locator("details[open]")).toHaveCount(0);
+			await expect(page.getByRole("region", { name: "Improve test quality" })).toContainText("Quality score 100/100");
+			await expect(coverage).toContainText("Business coverage: incomplete");
+			await expect(summary.getByText(/quality score/i)).toBeVisible();
+			for (const text of [requirementId, target.obligation, target.reason]) await expect(summary.getByText(text)).toBeVisible();
+			await expect(page.getByRole("button", { name: "Continue to export", exact: true })).toHaveCount(0);
+			await expect(page.getByRole("button", { name: "View export options", exact: true })).toBeVisible();
+			const openCase = summary.getByRole("button", { name: `Open ${caseId} in Review`, exact: true });
+			await expect(openCase).toBeVisible();
+			await expect(coverage.getByRole("button", { name: /^Open .+ in Review$/ })).toHaveCount(1);
+			await openCase.press("Enter");
 		};
 		await sections.getByRole("link", { name: "Scenarios", exact: true }).press("Enter");
 		await openFindingCase();
@@ -325,6 +349,29 @@ test.describe("Exact selected case repair", () => {
 		expect(api.writes).toEqual([`POST ${repairPath}`]);
 		expect(api.errors).toEqual([]);
 	});
+
+	for (const evidence of ["stale", "missing", "mismatched", "complete"]) {
+		test(`does not offer a case repair for ${evidence} business coverage evidence`, async ({ page }) => {
+			const api = await setup(page, { evidence });
+			await page.goto(`${root}/review/tests`);
+			await page.getByRole("tab", { name: /^Improve tests/ }).press("Enter");
+			const coverage = page.getByRole("region", { name: "Business coverage assessment", exact: true });
+			await expect(coverage).toContainText(
+				evidence === "complete" ? "Business coverage: assessed complete" : "Business coverage: incomplete"
+			);
+			if (evidence === "stale") await expect(coverage).toContainText("Earlier saved assessment");
+			const openCase = coverage.getByRole("button", { name: /^Open .+ in Review$/ });
+			await expect(openCase).toHaveCount(0);
+			await coverage.getByText("Source obligations and prerequisites", { exact: true }).press("Enter");
+			const behaviors = coverage.getByRole("region", { name: "Saved business behaviors", exact: true });
+			await expect(behaviors).toContainText(target.obligation);
+			if (evidence === "mismatched") await expect(behaviors).toContainText("Exact saved step unavailable.");
+			await expect(openCase).toHaveCount(0);
+			expect(api.repairs).toHaveLength(0);
+			expect(api.writes).toEqual([]);
+			expect(api.errors).toEqual([]);
+		});
+	}
 
 	test("explicitly releases an interrupted repair on an older suite", async ({ page }) => {
 		const api = await setup(page, { interrupted: true });
