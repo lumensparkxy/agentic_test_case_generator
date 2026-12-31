@@ -9,6 +9,7 @@ from google.api_core.exceptions import Aborted, ServiceUnavailable
 from test_approval_continuation import _Client
 from test_use_case_review_service import _run_transaction
 
+from app.config import DEFAULT_MODEL_NAME
 from app.services import approval_continuation as continuation
 from app.services import project_draft_admission as admission
 from app.services import provider_journey_budget as journeys
@@ -33,7 +34,7 @@ class _AdmissionFixture:
                     "FIREBASE_PROJECT_ID": admission.DEMO_PROJECT_ID,
                     "FIRESTORE_EMULATOR_HOST": DEMO_HOST,
                     "GOOGLE_GENAI_USE_VERTEXAI": "false",
-                    "MODEL_NAME": "gemini-3.8-flash",
+                    "MODEL_NAME": DEFAULT_MODEL_NAME,
                     "ADK_SKILLS_ENABLED": "false",
                     "ADK_MEMORY_ENABLED": "false",
                 },

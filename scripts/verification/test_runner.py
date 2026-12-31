@@ -31,6 +31,7 @@ class RunnerTests(unittest.TestCase):
         secrets = {
             "JWT_SECRET_KEY": "private-marker",
             "GEMINI_API_KEY": "private-marker",
+            "MODEL_NAME": "gemini-private-override",
             "VITE_FIREBASE_API_KEY": "private-marker",
             "E2E_LIVE": "1",
             "PETF_EXECUTION_TARGET_CHROMIUM_TEST": "1",
@@ -41,6 +42,7 @@ class RunnerTests(unittest.TestCase):
                 env = environment(self.root) | settings(profile)
                 self.assertNotIn("private-marker", str(env))
                 self.assertEqual(env["PYTHON_DOTENV_DISABLED"], "1")
+                self.assertNotIn("MODEL_NAME", env)
                 self.assertTrue(env["LANG"].endswith(".UTF-8"))
                 self.assertEqual(env["E2E_LIVE"], "0")
                 self.assertNotIn("PETF_EXECUTION_TARGET_CHROMIUM_TEST", env)

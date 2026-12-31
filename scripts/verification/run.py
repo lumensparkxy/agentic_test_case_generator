@@ -28,7 +28,6 @@ def environment(home: Path) -> dict[str, str]:
         "npm_config_offline": "true",
         "PLAYWRIGHT_BROWSERS_PATH": os.environ.get("PLAYWRIGHT_BROWSERS_PATH", str(cache / "ms-playwright")),
         "GEMINI_API_KEY": "ci-dummy-gemini-key",
-        "MODEL_NAME": "gemini-3.8-flash",
         "JWT_SECRET_KEY": "ci-dummy-jwt-secret-key-with-enough-length",
         "JWT_ALGORITHM": "HS256",
         "JWT_EXPIRATION_MINUTES": "60",

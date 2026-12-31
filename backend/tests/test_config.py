@@ -6,6 +6,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from dotenv import dotenv_values
+import yaml
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
@@ -72,9 +75,24 @@ class ConfigSettingsTests(unittest.TestCase):
             self.assertEqual(os.environ.get("GOOGLE_API_KEY"), "gemini-only-key")
             self.assertNotIn("GEMINI_API_KEY", os.environ)
 
-    def test_default_model_is_latest_stable_flash_model(self) -> None:
-        self.assertEqual(DEFAULT_MODEL_NAME, "gemini-3.8-flash")
+    def test_default_model_is_helium_unless_explicitly_overridden(self) -> None:
+        self.assertEqual(DEFAULT_MODEL_NAME, "gemini-helium")
         self.assertEqual(DEFAULT_MODEL, DEFAULT_MODEL_NAME)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fixture"}, clear=True):
+            get_settings.cache_clear()
+            self.assertEqual(get_settings().model_name, DEFAULT_MODEL_NAME)
+            os.environ["MODEL_NAME"] = "gemini-local-fixture"
+            get_settings.cache_clear()
+            self.assertEqual(get_settings().model_name, "gemini-local-fixture")
+
+    def test_model_defaults_match_across_environment_compose_and_bootstrap(self) -> None:
+        root = BACKEND_DIR.parent
+        self.assertEqual(dotenv_values(root / ".env.example")["MODEL_NAME"], DEFAULT_MODEL_NAME)
+        fallback = "${MODEL_NAME:-" + DEFAULT_MODEL_NAME + "}"
+        compose = yaml.safe_load((root / "compose.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(compose["services"]["backend"]["environment"]["MODEL_NAME"], fallback)
+        bootstrap = (root / "scripts/deploy_cloud_run.sh").read_text(encoding="utf-8")
+        self.assertIn(f'MODEL_NAME="{fallback}"', bootstrap.splitlines())
 
     def test_get_settings_prefers_gemini_alias_and_removes_it_after_normalization(self) -> None:
         with patch.dict(
@@ -117,7 +135,7 @@ class ConfigSettingsTests(unittest.TestCase):
         self.assertTrue(log_filter.filter(normal_record))
 
     def test_dependency_mismatch_accepts_current_adk_and_genai_versions(self) -> None:
-        versions = {"google-adk": "2.8.0", "google-genai": "2.22.0"}
+        versions = {"google-adk": "2.8.0", "google-genai": "2.34.0"}
 
         with patch("app.config.version", side_effect=lambda package_name: versions[package_name]):
             with patch("app.config.logging.warning") as warning:
@@ -126,7 +144,7 @@ class ConfigSettingsTests(unittest.TestCase):
         warning.assert_not_called()
 
     def test_dependency_mismatch_warns_for_versions_below_current_floor(self) -> None:
-        versions = {"google-adk": "2.7.1", "google-genai": "2.21.0"}
+        versions = {"google-adk": "2.7.1", "google-genai": "2.33.0"}
 
         with patch("app.config.version", side_effect=lambda package_name: versions[package_name]):
             with patch("app.config.logging.warning") as warning:

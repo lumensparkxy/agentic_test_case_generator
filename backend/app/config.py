@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - dependency fallback
     load_dotenv = None
 
 
-DEFAULT_MODEL_NAME = "gemini-3.8-flash"
+DEFAULT_MODEL_NAME = "gemini-helium"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CORS_ALLOW_ORIGINS = (
     "http://localhost:5173",
@@ -277,7 +277,7 @@ def _warn_if_dependency_mismatch() -> None:
     # Track the known-good minimums for current pipelines and model usage.
     if (adk_major, adk_minor) < (2, 8):
         logging.warning("google-adk version may be too old for current workflow patterns: %s", adk_version)
-    if (genai_major, genai_minor) < (2, 22):
+    if (genai_major, genai_minor) < (2, 34):
         logging.warning("google-genai version may be too old for current SDK behavior: %s", genai_version)
 
 
