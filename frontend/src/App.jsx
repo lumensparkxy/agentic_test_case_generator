@@ -884,6 +884,7 @@ export default function App() {
 			? `${contextSnapshot?.snapshot_id || "empty"}:${projectStageState.requirements?.current_snapshot_id || "empty"}`
 			: contextSnapshot?.snapshot_id || "empty",
 		name: "context-inputs",
+		perTab: true,
 		initialValue: savedContextForm,
 	});
 	const contextDraftChanged = JSON.stringify(contextDraft.value) !== JSON.stringify(savedContextForm);
@@ -5108,7 +5109,10 @@ export default function App() {
 			}
 			if (!data) throw new Error("Context analysis could not be confirmed. Retry with the same inputs.");
 			clearAttempt();
-			if (PROJECT_WORKSPACES_V2) contextDraft.clear({ keepVisible: true });
+			if (PROJECT_WORKSPACES_V2) {
+				const submitted = JSON.stringify(contextDraft.value);
+				contextDraft.clear({ keepVisible: true, matches: (value) => JSON.stringify(value) === submitted });
+			}
 			setEnrichedContext(data);
 			setSelectedArtifactSourceIds((data.grounded_context?.artifact_sources || []).map((source) => source.id));
 			await refreshCurrentProject({ hydrate: false, operationScope });
