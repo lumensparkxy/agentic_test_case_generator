@@ -898,6 +898,54 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		expect([...second.writes, ...third.writes, ...first.errors, ...second.errors, ...third.errors]).toEqual([]);
 	});
 
+	test("discarding an earlier context note leaves the newer shared draft recoverable after closing both tabs", async ({
+		page,
+		context,
+	}) => {
+		const other = await context.newPage();
+		const first = await fixture(page, { existing: true, failInitialContextSave: false });
+		const second = await fixture(other, { existing: true });
+		const earlier = "Check the old delivery address before submitting.";
+		const newest = "Confirm the updated delivery address on the receipt.";
+		const path = `${root}/inputs`;
+		const notice = (tab) => tab.getByText("Context draft from an earlier snapshot", { exact: true });
+		await Promise.all([page.goto(path), other.goto(path)]);
+		await page.getByRole("textbox", { name: "Application link", exact: true }).fill(target);
+		await notesInput(page).fill(notes);
+		await notesInput(other).fill(earlier);
+		await button(page, "Analyze Context").click();
+		await expect(heading(page, "Saved context evidence")).toBeVisible();
+		const saved = first.getProject();
+		second.setProject(saved);
+		await other.reload();
+		await notice(other).click();
+		await expect(other.getByText(earlier, { exact: true })).toBeVisible();
+
+		const checkFreshTab = async () => {
+			const tab = await context.newPage();
+			const api = await fixture(tab, { existing: true });
+			api.setProject(saved);
+			await tab.goto(path);
+			await expect(notesInput(tab)).toHaveValue(newest);
+			await expect(notice(tab)).toHaveCount(0);
+			expect([...api.writes, ...api.errors]).toEqual([]);
+			await tab.close();
+		};
+		await notesInput(page).fill(newest);
+		await checkFreshTab();
+		await button(other, "Discard earlier context draft").click();
+		await expect(notice(other)).toHaveCount(0);
+		await other.reload();
+		await expect(notesInput(other)).toHaveValue(notes);
+		await expect(notice(other)).toHaveCount(0);
+		await expect(notesInput(page)).toHaveValue(newest);
+		expect(first.writes).toEqual(["POST /requirements/enrich"]);
+		expect([...second.writes, ...first.errors, ...second.errors]).toEqual([]);
+		expect(first.getProject()).toEqual(saved);
+		await Promise.all([page.close(), other.close()]);
+		await checkFreshTab();
+	});
+
 	test("saving a recovered shared draft keeps a newer draft out of the resolved tab", async ({ page, context }) => {
 		const first = await fixture(page, { existing: true });
 		await page.goto(`${root}/inputs`);
