@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { deferWorkspace } from "../../app/deferWorkspace";
 import { Dialog } from "../ui/dialog";
@@ -7,6 +8,24 @@ import { TabList, Tab, TabPanel } from "../ui/tabs";
 const WorkflowTuningSettings = deferWorkspace(() => import("./WorkflowTuningSettings"), "workflow tuning");
 const IntegrationSettings = deferWorkspace(() => import("./IntegrationSettings"), "integration settings");
 const KnowledgePanel = deferWorkspace(() => import("../knowledge/KnowledgePanel"), "personal knowledge");
+
+// Keep feedback with the account-scoped dialog while individual panels unmount.
+function useConnectionFeedback(save) {
+	const [error, setError] = useState("");
+	const attempt = useRef(0);
+	const clearError = () => {
+		attempt.current++;
+		setError("");
+	};
+	const connect = async () => {
+		clearError();
+		const current = attempt.current;
+		const message = await save();
+		// A correction while the request was pending supersedes its feedback.
+		if (current === attempt.current) setError(message || "");
+	};
+	return { error, clearError, connect };
+}
 
 export default function SettingsDialog({
 	request,
@@ -23,6 +42,8 @@ export default function SettingsDialog({
 	jiraSettings,
 	azureDevOpsSettings,
 }) {
+	const jiraFeedback = useConnectionFeedback(jiraSettings.saveJiraConnection);
+	const azureFeedback = useConnectionFeedback(azureDevOpsSettings.saveAzureDevOpsConnection);
 	if (!isOpen) {
 		return null;
 	}
@@ -92,7 +113,11 @@ export default function SettingsDialog({
 							<p>Sign in to manage personal knowledge.</p>
 						)
 					) : (
-						<IntegrationSettings isAuthenticated={isAuthenticated} jiraSettings={jiraSettings} azureDevOpsSettings={azureDevOpsSettings} />
+						<IntegrationSettings
+							isAuthenticated={isAuthenticated}
+							jiraSettings={{ ...jiraSettings, ...jiraFeedback }}
+							azureDevOpsSettings={{ ...azureDevOpsSettings, ...azureFeedback }}
+						/>
 					)}
 				</TabPanel>
 			</Dialog>

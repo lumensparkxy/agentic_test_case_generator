@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Alert } from "../ui/surfaces";
 import { Field, Input, Button } from "../ui/controls";
 export default function AzureDevOpsConnectionSettings({
@@ -6,7 +5,9 @@ export default function AzureDevOpsConnectionSettings({
 	azureDevOpsConnection,
 	azureDevOpsConnectionForm,
 	setAzureDevOpsConnectionForm,
-	saveAzureDevOpsConnection,
+	connect,
+	error,
+	clearError,
 	authActionDisabled,
 	isSavingAzureDevOpsConnection,
 	isAzureDevOpsConnectionLoading,
@@ -15,11 +16,6 @@ export default function AzureDevOpsConnectionSettings({
 	deleteStoredAzureDevOpsConnection,
 	isDeletingAzureDevOpsConnection,
 }) {
-	const [error, setError] = useState("");
-	const connect = async () => {
-		setError("");
-		setError((await saveAzureDevOpsConnection()) || "");
-	};
 	return (
 		<div className="jira-card settings-integration-card">
 			<div className="jira-card-header">
@@ -44,7 +40,7 @@ export default function AzureDevOpsConnectionSettings({
 				</div>
 			) : null}
 			{!azureDevOpsConnected ? (
-				<div className="panel-form two-cols jira-connection-form" onChangeCapture={() => setError("")}>
+				<div className="panel-form two-cols jira-connection-form" onChangeCapture={clearError}>
 					<Field className="form-group">
 						<label>Azure DevOps organization or project URL</label>
 						<Input
