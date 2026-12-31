@@ -53,6 +53,8 @@ export default function useUseCaseReview({
 	const retryIdentityRef = useRef(null);
 	const namedApprovalRef = useRef(null);
 	const lastSubmissionRef = useRef({});
+	// Keep the receipt visible during refresh, but never seed the next decision with it.
+	const committedDraftRef = useRef(null);
 	const submittingRef = useRef(false);
 	const projectScopeRef = useRef("");
 	const requestScopeRef = useRef("");
@@ -188,6 +190,7 @@ export default function useUseCaseReview({
 			attempt.requestId,
 			"generate_tests"
 		);
+		committedDraftRef.current = recoveryRef.current.value;
 		recoveryRef.current.clear({ keepVisible: true });
 		setOutcome({ ...initialOutcome(), status: "success", announcement: "Use Cases approved." });
 	}, [
@@ -209,7 +212,11 @@ export default function useUseCaseReview({
 
 	const setDecision = useCallback(
 		(nextDecision) => {
-			recoveryRef.current.setValue((old) => ({ ...old, decision: nextDecision, revision: baseProjectRevision }));
+			recoveryRef.current.setValue((old) => ({
+				decision: nextDecision,
+				comment: old === committedDraftRef.current ? "" : old.comment,
+				revision: baseProjectRevision,
+			}));
 			namedApprovalRef.current = null;
 			retryIdentityRef.current = null;
 			setOutcome((current) => (current.status === "error" ? { ...current, error: "", status: "idle" } : current));
@@ -323,12 +330,14 @@ export default function useUseCaseReview({
 				if (!isCurrent()) {
 					return null;
 				}
+				if (!scenarioReviews) committedDraftRef.current = recoveryRef.current.value;
 				if (generateTests) {
 					namedApprovalRef.current = null;
 					approval.accept(response, requestId, "generate_tests");
 				}
 				retryIdentityRef.current = null;
-				recoveryRef.current.clear({ keepVisible: true });
+				// Only a whole-plan decision consumes the decision draft.
+				if (!scenarioReviews) recoveryRef.current.clear({ keepVisible: true });
 				activeRequestRef.current = { ...activeRequestRef.current, phase: "committed" };
 				setOutcome({
 					status: "submitting",
