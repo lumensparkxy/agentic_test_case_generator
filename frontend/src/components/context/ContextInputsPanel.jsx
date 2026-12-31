@@ -44,7 +44,14 @@ export default function ContextInputsPanel({
 	return (
 		<Surface as="section" className={embedded ? "panel project-intake-context" : "panel"}>
 			<h2 className="panel-title">Context Inputs</h2>
-			<p className="panel-description">Add notes, links, and references to enrich the test case generation context.</p>
+			<p className="panel-description">
+				{embedded && (
+					<>
+						<strong>Optional</strong> ·{" "}
+					</>
+				)}
+				Add notes, links or references to help explain how the product works.
+			</p>
 			{contextDraft && (
 				<>
 					{contextDraft.error && <p role="alert">{contextDraft.error}</p>}

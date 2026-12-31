@@ -106,7 +106,9 @@ function TestingIntentForm({ project, identity, onSave, onReload, recovery, disa
 			<h2 id={headingId} className="panel-title" ref={heading} tabIndex={-1}>
 				Testing intent
 			</h2>
-			<p className="panel-description">Describe what the tests should establish. Keep product rules and evidence in Sources or Context.</p>
+			<p className="panel-description">
+				<strong>Optional</strong> · Describe what the tests should establish. Keep product rules and evidence in Sources or Context.
+			</p>
 			{draft.error && <p role="alert">{draft.error}</p>}
 			{hasOlderDraft && (
 				<Disclosure className="draft-recovery-notice" ref={comparison}>
