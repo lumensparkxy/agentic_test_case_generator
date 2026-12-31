@@ -384,9 +384,9 @@ async function setup(
 		return route.fulfill({
 			headers: supersedeExport || draft ? { "X-Export-Report-ID": reportId, "Access-Control-Expose-Headers": "X-Export-Report-ID" } : {},
 			json: {
-				test_cases: [testCase],
+				test_cases: project.current_snapshots.test_cases.payload.test_cases,
 				audit_metadata: {
-					snapshot_id: suiteId,
+					snapshot_id: project.current_snapshots.test_cases.snapshot_id,
 					is_draft: draft,
 					...(draft
 						? {
@@ -764,6 +764,65 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			new RegExp(`/projects/project-use-case-review/(reports|deliver)\\?report=${reportId}$`)
 		);
 		expect(writes).toEqual(["POST /export/json"]);
+		expect(errors).toEqual([]);
+	});
+
+	test("shows a replacement suite in Review before a second export of the same case", async ({ page }) => {
+		const { project, testCase, exportRequests, errors } = await setup(page, { supersedeExport: true });
+		const replacement = {
+			...testCase,
+			title: "Verify checkout by reference number",
+			artifact_version_id: "confirmed-order-version-3",
+			artifact_version_number: 3,
+			steps: [{ step: 1, action: "Reopen order by reference", expected: "The saved order matches the receipt number." }],
+		};
+		const nextId = "reviewed-checkout-design-v3";
+		// Another editor replaces the suite between publication and project readback.
+		await page.route(`**${root}`, async (route) => {
+			if (exportRequests.length && project.current_snapshots.test_cases.snapshot_id === suiteId) {
+				project.current_revision++;
+				const suite = project.current_snapshots.test_cases;
+				Object.assign(suite, { snapshot_id: nextId, version: 3, project_revision: project.current_revision });
+				suite.payload.test_cases = [replacement];
+				Object.assign(project.stage_state.test_cases, { current_snapshot_id: nextId, version: 3 });
+				project.suite_quality.suite_snapshot_id = nextId;
+				project.stage_state.reports.stale = true;
+			}
+			await route.fallback();
+		});
+		await page.route(`**${root}/orchestrator/status`, (route) =>
+			route.fulfill({ json: { ...useCaseOrchestratorFixture(project), reviewed_design_available: true } })
+		);
+		const reader = page.getByRole("region", { name: "Selected test case", exact: true });
+		const cases = page.getByRole("tab", { name: /Generated Test Cases/ });
+		const next = page.getByRole("button", { name: "Continue to export", exact: true });
+		await page.goto(`${root}/review/tests`);
+		await cases.click();
+		await expect(reader).toContainText(testCase.steps[1].expected);
+		await next.click();
+		await Promise.all([page.waitForEvent("download"), exportDesign(page).click()]);
+		await expect(page.getByText("The saved test suite changed after this download.", { exact: true })).toBeVisible();
+		await expect(page.getByRole("link", { name: "Open saved report for this download" })).toHaveAttribute(
+			"href",
+			`${root}/deliver?report=${reportId}`
+		);
+		await expect(exportDesign(page)).toBeDisabled();
+		await page.getByRole("button", { name: "Back to tests", exact: true }).click();
+		// Merely visiting Improve tests must not count as seeing the replacement.
+		await expect(page.getByRole("tab", { name: /Improve tests/ })).toHaveAttribute("aria-selected", "true");
+		await next.click();
+		await expect(exportDesign(page)).toBeDisabled();
+		await page.getByRole("link", { name: "Open Generated Test Cases before exporting again" }).click();
+		await cases.click();
+		await expect(reader).toContainText(replacement.title);
+		await expect(reader).toContainText(replacement.steps[0].expected);
+		await expect(reader).not.toContainText(testCase.steps[1].expected);
+		await next.click();
+		const [download] = await Promise.all([page.waitForEvent("download"), exportDesign(page).click()]);
+		const file = JSON.parse(await readFile(await download.path(), "utf8"));
+		expect(file.test_cases).toEqual([replacement]);
+		expect(exportRequests.map((r) => r.body.source_snapshot_id)).toEqual([suiteId, nextId]);
+		expect(exportRequests[1].body).toMatchObject({ delivery_intent: "reviewed_design", test_cases: [replacement] });
 		expect(errors).toEqual([]);
 	});
 
