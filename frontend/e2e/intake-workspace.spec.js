@@ -51,6 +51,7 @@ const target = "https://checkout.example.test";
 const objective = "Prioritize confirmation behavior after a saved-card retry.";
 const question = "What purchase amount requires supervisor approval?";
 const reason = "The policy owner needs to confirm the threshold.";
+const answer = "Purchases above USD 600 require approval from a checkout supervisor.";
 const workspace = (page, name) => page.getByRole("navigation", { name: "Project workspaces" }).getByRole("link", { name, exact: true });
 const heading = (page, name) => page.getByRole("heading", { name, exact: true });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
@@ -65,7 +66,7 @@ function saveSnapshot(project, stage, payload, { approved = false, stale = false
 	return snapshotId;
 }
 
-async function fixture(page, { existing = false, failInitialContextSave = true } = {}) {
+async function fixture(page, { existing = false, failInitialContextSave = true, failFirstDeferral = false } = {}) {
 	const initialProject = useCaseProjectFixture({ current_revision: 0, current_snapshots: {}, stage_state: {} });
 	if (existing) {
 		saveSnapshot(
@@ -216,15 +217,15 @@ async function fixture(page, { existing = false, failInitialContextSave = true }
 	await page.route(`**${root}/requirements/reviews`, (route) => {
 		const { base_project_revision: revision, reviews } = route.request().postDataJSON();
 		expect(revision).toBe(api.getProject().current_revision);
-		expect(reviews).toEqual([{ requirement_uid: rows[0].requirement_uid, review_status: "Approved", quality_flags: [] }]);
+		const reviewed = finding?.status === "accepted" ? rows[1] : rows[0];
+		expect(reviews).toEqual([{ requirement_uid: reviewed.requirement_uid, review_status: "Approved", quality_flags: [] }]);
 		const project = update((current) => {
 			const prior = current.current_snapshots.requirements;
-			saveSnapshot(current, "requirements", {
-				...prior.payload,
-				requirements: prior.payload.requirements.map((row) =>
-					row.requirement_uid === rows[0].requirement_uid ? { ...row, ...reviews[0] } : row
-				),
-			});
+			const requirements = prior.payload.requirements.map((row) =>
+				row.requirement_uid === reviewed.requirement_uid ? { ...row, ...reviews[0] } : row
+			);
+			const approved = requirements.every((row) => row.review_status === "Approved");
+			saveSnapshot(current, "requirements", { ...prior.payload, requirements }, { approved });
 		});
 		return route.fulfill({ json: project });
 	});
@@ -241,13 +242,19 @@ async function fixture(page, { existing = false, failInitialContextSave = true }
 			}),
 		});
 	});
-	const markScope = (current, status) => {
+	const markScope = (current, status, correction) => {
 		const prior = current.current_snapshots.requirements;
 		return saveSnapshot(current, "requirements", {
 			...prior.payload,
 			requirements: prior.payload.requirements.map((row) =>
 				row.id === rows[1].id
-					? { ...row, clarification_status: status, review_status: status === "excluded" ? "Rejected" : "Needs Review" }
+					? {
+							...row,
+							clarification_status: status,
+							clarification_finding_id: "threshold-question",
+							review_status: status === "excluded" ? "Rejected" : "Needs Review",
+							...(correction ? { text: correction, content_version: row.content_version + 1 } : {}),
+						}
 					: row
 			),
 		});
@@ -282,14 +289,43 @@ async function fixture(page, { existing = false, failInitialContextSave = true }
 		expect(input.base_project_revision).toBe(api.getProject().current_revision);
 		expect(input.reason).toBe(reason);
 		expect(["defer", "exclude"]).toContain(input.action);
+		if (failFirstDeferral && input.action === "defer") {
+			failFirstDeferral = false;
+			return route.fulfill({ status: 503, json: { detail: "Could not save this deferral." } });
+		}
 		const status = input.action === "defer" ? "deferred" : "excluded";
 		const project = update((current) => {
 			finding = { ...finding, status, disposition_reason: reason, source_snapshot_id: markScope(current, status) };
 		});
 		return route.fulfill({ json: { finding, project_revision: project.current_revision } });
 	});
+	await page.route(`**${root}/changes/accept`, (route) => {
+		const input = route.request().postDataJSON();
+		expect(finding.status).toBe("deferred");
+		expect(input).toMatchObject({
+			base_project_revision: api.getProject().current_revision,
+			finding_id: finding.id,
+			decision: answer,
+			corrections: [{ requirement_id: rows[1].id, previous_text: rows[1].text, text: answer }],
+		});
+		const project = update((current) => {
+			markScope(current, "resolved", input.corrections[0].text);
+			finding = { ...finding, status: "accepted", decision: input.decision };
+		});
+		return route.fulfill({ json: project });
+	});
 	await seedAuthenticatedSession(page);
 	return { ...api, writes, errors, contextInputs };
+}
+
+async function addSupervisorQuestion(page) {
+	const queue = page.getByRole("region", { name: "Business clarifications", exact: true });
+	await queue.getByText("Ask about a missing business rule", { exact: true }).click();
+	await queue.getByLabel("Requirement needing clarification").selectOption(rows[1].id);
+	await queue.getByLabel("What needs clarification?").fill(question);
+	await button(queue, "Add clarification").click();
+	await expect(queue).toContainText("REQ-202 · open");
+	return queue;
 }
 
 async function comparePastedSource(page) {
@@ -629,18 +665,12 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		const { writes, errors } = await fixture(page, { existing: true });
 		await page.goto(`${root}/review`);
 		await expect(heading(page, "Requirement Review Workbench")).toBeVisible();
-		const queue = page.getByRole("region", { name: "Business clarifications", exact: true });
-		await expect(queue).toBeVisible();
 		expect(writes).toEqual([]);
-		await queue.getByText("Ask about a missing business rule", { exact: true }).click();
-		await queue.getByLabel("Requirement needing clarification").selectOption(rows[1].id);
-		await queue.getByLabel("What needs clarification?").fill(question);
-		await button(queue, "Add clarification").click();
-		await expect(queue).toContainText("REQ-202 · open");
+		const queue = await addSupervisorQuestion(page);
 		await queue.getByText("Source and decision history", { exact: true }).click();
 		await expect(queue.locator("blockquote").filter({ hasText: rows[1].text })).toBeVisible();
 		await expect(
-			page.getByRole("status").filter({ hasText: /^1\/2 approved in scope · 1 open · 0 deferred · 0 excluded · 0 rejected$/ })
+			page.getByRole("status").filter({ hasText: /^1\/2 approved in scope · 1 open question · 0 deferred · 0 excluded · 0 rejected$/ })
 		).toHaveCount(1);
 		await expect(button(page, "Review scenarios")).toBeDisabled();
 		await page.getByRole("button", { name: /^Review REQ-202:/ }).click();
@@ -658,13 +688,15 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 			await button(panel, `${action} affected scope`).click();
 			await expect(queue).toContainText(`REQ-202 · ${status}`);
 			const disposition = status === "deferred" ? "1 deferred · 0 excluded · 0 rejected" : "0 deferred · 1 excluded · 1 rejected";
-			await expect(page.getByRole("status").filter({ hasText: `1/1 approved in scope · 0 open · ${disposition}` })).toHaveCount(1);
+			await expect(page.getByRole("status").filter({ hasText: `1/1 approved in scope · 0 open questions · ${disposition}` })).toHaveCount(
+				1
+			);
 			await expect(button(page, "Review scenarios")).toBeEnabled();
 		}
 		await page.reload();
 		await expect(queue).toContainText("REQ-202 · excluded");
 		await expect(
-			page.getByRole("status").filter({ hasText: "1/1 approved in scope · 0 open · 0 deferred · 1 excluded · 1 rejected" })
+			page.getByRole("status").filter({ hasText: "1/1 approved in scope · 0 open questions · 0 deferred · 1 excluded · 1 rejected" })
 		).toHaveCount(1);
 		await expect(page.getByText(/Loading project recommendations/)).toHaveCount(0);
 		await queue.getByText("Source and decision history", { exact: true }).click();
@@ -675,6 +707,82 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 			`POST ${root}/quality-findings`,
 			`POST ${root}/quality-findings/threshold-question`,
 			`POST ${root}/quality-findings/threshold-question`,
+		]);
+		expect(errors).toEqual([]);
+	});
+
+	test("retries a direct deferral and restores generation scope after answering and reviewing the requirement", async ({
+		page,
+	}, testInfo) => {
+		const { getProject, writes, errors } = await fixture(page, { existing: true, failFirstDeferral: true });
+		await page.goto(`${root}/review`);
+		const queue = await addSupervisorQuestion(page);
+		const item = queue.getByRole("listitem").filter({ hasText: question });
+		const panel = page.getByRole("region", { name: "Shared project corrections", exact: true });
+		const scope = page.getByRole("status").filter({ hasText: /approved in scope/ });
+		const scenarios = button(page, "Review scenarios");
+		const review = page.getByRole("button", { name: /^Review REQ-202:/ });
+		const row = page.getByRole("row").filter({ has: review });
+		const deferred = row.getByText("Deferred · out of scope", { exact: true });
+		await expect(button(item, "Answer REQ-202")).toBeVisible();
+		await expect(row.getByText("Open question", { exact: true })).toBeVisible();
+		await button(item, "Defer REQ-202").press("Enter");
+		const reasonField = panel.getByLabel("Reason for the scope decision");
+		const defer = button(panel, "Defer affected scope");
+		await expect(reasonField).toBeFocused();
+		await expect(panel.getByText(/Deferring REQ-202 leaves it out of generation/)).toBeVisible();
+		await expect(defer).toBeDisabled();
+		await reasonField.fill("   ");
+		await expect(defer).toBeDisabled();
+		expect(writes).toEqual([`POST ${root}/quality-findings`]);
+
+		await reasonField.fill(reason);
+		await defer.press("Enter");
+		await expect(panel.getByRole("alert")).toContainText("Could not save this deferral.");
+		await expect(reasonField).toHaveValue(reason);
+		await expect(deferred).toHaveCount(0);
+		await expect(scope).toHaveText("1/2 approved in scope · 1 open question · 0 deferred · 0 excluded · 0 rejected");
+		await expect(scenarios).toBeDisabled();
+		await defer.press("Enter");
+		await expect(item).toContainText("REQ-202 · deferred");
+		await expect(deferred).toBeVisible();
+		await expect(scenarios).toBeEnabled();
+		await page.reload();
+		await expect(row.getByText("Needs Review", { exact: true })).toBeVisible();
+		await expect(deferred).toBeVisible();
+		await expect(scope).toHaveText("1/1 approved in scope · 0 open questions · 1 deferred · 0 excluded · 0 rejected");
+		await expect(scenarios).toBeEnabled();
+		await expect(item.getByText(reason, { exact: true })).toBeVisible();
+		await expect(item).toContainText("Choose Answer to resolve this question");
+		await expect(button(item, "Defer REQ-202")).toHaveCount(0);
+		await page.screenshot({ path: testInfo.outputPath("deferred-question-after-reload.png"), fullPage: true });
+
+		await button(item, "Answer REQ-202").press("Enter");
+		const decision = panel.getByLabel("Accepted business decision");
+		await expect(decision).toBeFocused();
+		await decision.fill(answer);
+		await panel.getByLabel("Corrected source · REQ-202").fill(answer);
+		await button(panel, "Accept correction and refresh drafts").press("Enter");
+		await expect(item).toContainText("REQ-202 · accepted");
+		await expect(button(item, "Answer REQ-202")).toHaveCount(0);
+		await expect(scope).toHaveText("1/2 approved in scope · 0 open questions · 0 deferred · 0 excluded · 0 rejected");
+		await expect(row).toContainText(answer);
+		await expect(deferred).toHaveCount(0);
+		await expect(scenarios).toBeDisabled();
+		await review.press("Enter");
+		await page.getByRole("combobox", { name: "Review status for REQ-202", exact: true }).selectOption("Approved");
+		await expect(scope).toHaveText("2/2 approved in scope · 0 open questions · 0 deferred · 0 excluded · 0 rejected");
+		await expect(scenarios).toBeEnabled();
+		expect(getProject().current_snapshots.requirements.payload.requirements).toMatchObject([
+			{ id: rows[0].id, text: rows[0].text, review_status: "Approved" },
+			{ id: rows[1].id, text: answer, clarification_status: "resolved", review_status: "Approved" },
+		]);
+		expect(writes).toEqual([
+			`POST ${root}/quality-findings`,
+			`POST ${root}/quality-findings/threshold-question`,
+			`POST ${root}/quality-findings/threshold-question`,
+			`POST ${root}/changes/accept`,
+			`PATCH ${root}/requirements/reviews`,
 		]);
 		expect(errors).toEqual([]);
 	});

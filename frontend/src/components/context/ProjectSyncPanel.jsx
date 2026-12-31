@@ -520,6 +520,27 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 	const [busy, setBusy] = useState(false);
 	const attempt = useRef(null);
 	const queueRef = useRef(null);
+	const dispositionRef = useRef(null);
+	const reasonRef = useRef(null);
+	const answerRef = useRef(null);
+	const selectFinding = (id, action) => {
+		if (selectedId !== id) {
+			setSelectedId(id);
+			setDecision("");
+			setDispositionReason("");
+			setCorrections({});
+			setReplace(false);
+			setResolution("");
+			setError("");
+		}
+		window.requestAnimationFrame(() => {
+			if (dispositionRef.current) dispositionRef.current.open = action === "defer";
+			if (!action) return;
+			const target = action === "defer" ? reasonRef.current : answerRef.current;
+			target?.focus({ preventScroll: true });
+			target?.scrollIntoView({ block: "center", behavior: "instant" });
+		});
+	};
 	const alive = useRef(true);
 	useEffect(() => {
 		alive.current = true;
@@ -554,14 +575,14 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 			setQuestion("");
 			setDispositionReason("");
 			setSelectedId("");
-			window.requestAnimationFrame(() => queueRef.current?.focus({ preventScroll: true }));
+			window.requestAnimationFrame(() => queueRef.current?.focus());
 		} catch (e) {
 			setError(e.message);
 		} finally {
 			setBusy(false);
 		}
 	};
-	const selected = findings.find((item) => item.id === selectedId);
+	const selected = findings.find((item) => item.id === selectedId && ["open", "deferred"].includes(item.status));
 	const cases = project.current_snapshots?.test_cases?.payload?.test_cases || [];
 	const affected = new Set([
 		...(selected?.requirement_ids || []),
@@ -593,21 +614,29 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 										.map((r) => (
 											<blockquote key={r.id}>{r.text}</blockquote>
 										))}
-									{item.disposition_reason && <p>{item.disposition_reason}</p>}
+									{item.status !== "deferred" && item.disposition_reason && <p>{item.disposition_reason}</p>}
 								</Disclosure>
+								{item.status === "deferred" && (
+									<>
+										<p>Out of scope for generation. Choose Answer to resolve this question and return the requirement to review.</p>
+										{item.disposition_reason && (
+											<p>
+												<strong>Reason</strong> · <span>{item.disposition_reason}</span>
+											</p>
+										)}
+									</>
+								)}
 								{["open", "deferred"].includes(item.status) && (
-									<Button
-										variant="secondary"
-										onClick={() => {
-											setSelectedId(item.id);
-											setDecision("");
-											setCorrections({});
-											setResolution("");
-											setReplace(false);
-										}}
-									>
-										Answer {item.requirement_ids?.join(", ") || "clarification"}
-									</Button>
+									<div className="button-row">
+										<Button variant="secondary" disabled={busy} onClick={() => selectFinding(item.id, "answer")}>
+											Answer {item.requirement_ids?.join(", ") || "clarification"}
+										</Button>
+										{item.status === "open" && item.requirement_ids?.length > 0 && (
+											<Button variant="secondary" disabled={busy} onClick={() => selectFinding(item.id, "defer")}>
+												Defer {item.requirement_ids.join(", ")}
+											</Button>
+										)}
+									</div>
 								)}
 							</li>
 						))}
@@ -658,16 +687,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 			{error && <p role="alert">{error}</p>}
 			<label>
 				Finding to resolve
-				<Select
-					value={selectedId}
-					onChange={(event) => {
-						setSelectedId(event.target.value);
-						setCorrections({});
-						setDecision("");
-						setReplace(false);
-						setResolution("");
-					}}
-				>
+				<Select value={selectedId} disabled={busy} onChange={(event) => selectFinding(event.target.value)}>
 					<option value="">Choose an open finding</option>
 					{findings
 						.filter((item) => ["open", "deferred"].includes(item.status))
@@ -736,15 +756,21 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 				>
 					<p>Source snapshot: {selected.original_source_snapshot_id || selected.source_snapshot_id}</p>
 					{["ambiguous_requirement", "unsupported_assumption"].includes(selected.category) && (
-						<Disclosure>
+						<Disclosure ref={dispositionRef}>
 							<summary>Defer or exclude this scope</summary>
 							<p>
-								Defer keeps the question open. Exclude removes its requirements from new generation. Neither action invents an expected
-								result.
+								Deferring <strong>{requirements.map((r) => r.id).join(", ") || "this scope"}</strong> leaves it out of generation until you
+								answer the question and review the requirement. Excluding it marks it rejected.
 							</p>
 							<label>
 								Reason for the scope decision
-								<Textarea value={dispositionReason} onChange={(e) => setDispositionReason(e.target.value)} maxLength={1000} />
+								<Textarea
+									ref={reasonRef}
+									aria-required="true"
+									value={dispositionReason}
+									onChange={(e) => setDispositionReason(e.target.value)}
+									maxLength={1000}
+								/>
 							</label>
 							<div className="button-row">
 								{["defer", "exclude"].map((action) => (
@@ -756,7 +782,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 											saveClarification(`/projects/${project.project_id}/quality-findings/${selected.id}`, {
 												action,
 												base_project_revision: project.current_revision,
-												reason: dispositionReason,
+												reason: dispositionReason.trim(),
 											})
 										}
 									>
@@ -769,7 +795,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 					<blockquote>{selected.expected_behavior}</blockquote>
 					<label>
 						Accepted business decision
-						<Textarea required maxLength={1000} value={decision} onChange={(event) => setDecision(event.target.value)} />
+						<Textarea ref={answerRef} required maxLength={1000} value={decision} onChange={(event) => setDecision(event.target.value)} />
 					</label>
 					{requirements.map((requirement) => (
 						<label key={requirement.id}>

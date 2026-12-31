@@ -9,6 +9,7 @@ import ReviewRowToggle from "../reviews/ReviewRowToggle";
 import RequirementSourceEvidence from "./RequirementSourceEvidence";
 import { generationRequirementRows } from "../../utils/requirementScope";
 
+const clarificationLabels = { open: "Open question", deferred: "Deferred · out of scope", excluded: "Excluded · out of scope" };
 const blocksApproval = (requirement) => ["open", "deferred", "excluded"].includes(requirement.clarification_status);
 
 function RequirementHistory({ requirement, loadHistory }) {
@@ -77,6 +78,9 @@ export default function RequirementReviewWorkbench({
 	const search = query.trim().toLowerCase();
 	const eligible = scoped ? generationRequirementRows(requirements) : [];
 	const canBulkApprove = !scoped || eligible.some((row) => !blocksApproval(row) && getRequirementReviewStatus(row) !== "Approved");
+	const openQuestions = new Set(
+		requirements.filter((row) => row.clarification_status === "open").map((row) => row.clarification_finding_id || row.id)
+	).size;
 	const scopeCounts = (status) => requirements.filter((row) => row.clarification_status === status).length;
 	const rows = requirements.filter(
 		(req) =>
@@ -102,8 +106,13 @@ export default function RequirementReviewWorkbench({
 							</h2>
 							{scoped ? (
 								<p role="status">
-									{approvedRequirementCount}/{eligible.length} approved in scope · {scopeCounts("open")} open · {scopeCounts("deferred")}{" "}
-									deferred · {scopeCounts("excluded")} excluded · {rejectedRequirementCount} rejected
+									{[
+										`${approvedRequirementCount}/${eligible.length} approved in scope`,
+										`${openQuestions} open ${openQuestions === 1 ? "question" : "questions"}`,
+										`${scopeCounts("deferred")} deferred`,
+										`${scopeCounts("excluded")} excluded`,
+										`${rejectedRequirementCount} rejected`,
+									].join(" · ")}
 								</p>
 							) : (
 								<p role="status">
@@ -185,6 +194,9 @@ export default function RequirementReviewWorkbench({
 														>
 															{status}
 														</Badge>
+														{scoped && clarificationLabels[req.clarification_status] && (
+															<div className="requirement-scope-note">{clarificationLabels[req.clarification_status]}</div>
+														)}
 													</td>
 													<td>{flags.length}</td>
 												</tr>
