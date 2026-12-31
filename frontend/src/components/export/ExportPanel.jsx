@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import ExecutionReport from "./ExecutionReport";
 import SavedFileReport from "./SavedFileReport";
 import RouteLink from "../../app/RouteLink";
@@ -10,6 +11,55 @@ const EXPORT_FORMATS = [
 	{ format: "excel", className: "excel", icon: "📊", label: "Excel", description: "Formatted .xlsx" },
 	{ format: "json", className: "json", icon: "🧾", label: "JSON", description: "API/Import ready" },
 ];
+
+function ExportReceipt({ download, projectId, suiteChangedAfterDownload, backToTestsPath, navigate }) {
+	const notice = useRef(null);
+	const reportLink = useRef(null);
+	const hadDownload = useRef(Boolean(download));
+	useLayoutEffect(() => {
+		// Only a new download should move focus. Returning from the report or
+		// refreshing the project can render the same receipt again.
+		const completed = download && !hadDownload.current;
+		hadDownload.current = Boolean(download);
+		if (!completed) return;
+		const active = document.activeElement;
+		if (active !== document.body && !active?.matches(".export-btn")) return;
+		(reportLink.current || notice.current).focus({ preventScroll: true });
+		notice.current.scrollIntoView({ block: "center" });
+	}, [download]);
+
+	return (
+		<div
+			ref={notice}
+			className={download ? "workflow-result-notice success export-receipt" : undefined}
+			tabIndex={download ? -1 : undefined}
+		>
+			<div role="status" aria-label={download ? "Export receipt" : undefined} aria-atomic="true">
+				{download && (
+					<>
+						<p>
+							<strong>{download.message}</strong>
+						</p>
+						{Number.isInteger(download.sourceRevision) && <p>Source project revision {download.sourceRevision}</p>}
+					</>
+				)}
+			</div>
+			{download?.reportId && (
+				<RouteLink ref={reportLink} to={buildSavedFileReportPath(projectId, download.reportId)} navigate={navigate}>
+					Open saved report for this download
+				</RouteLink>
+			)}
+			{download && suiteChangedAfterDownload && (
+				<div>
+					<p>The saved test suite changed after this download.</p>
+					<RouteLink to={backToTestsPath} navigate={navigate}>
+						Open Generated Test Cases before exporting again
+					</RouteLink>
+				</div>
+			)}
+		</div>
+	);
+}
 
 export default function ExportPanel({
 	testCases,
@@ -90,25 +140,6 @@ export default function ExportPanel({
 	return (
 		<Surface as="section" className="panel">
 			<h2 className="panel-title">Export Test Cases</h2>
-			{download && (
-				<div className="workflow-result-notice success" role="status" aria-label="Export receipt">
-					<p>{download.message}</p>
-					{Number.isInteger(download.sourceRevision) && <p>Source project revision {download.sourceRevision}</p>}
-					{suiteChangedAfterDownload && (
-						<>
-							<p>The saved test suite changed after this download.</p>
-							<RouteLink to={backToTestsPath} navigate={navigate}>
-								Open Generated Test Cases before exporting again
-							</RouteLink>
-						</>
-					)}
-					{download.reportId && (
-						<RouteLink to={buildSavedFileReportPath(projectId, download.reportId)} navigate={navigate}>
-							Open saved report for this download
-						</RouteLink>
-					)}
-				</div>
-			)}
 			{projectId && latestFileReportId && latestFileReportId !== download?.reportId && (
 				<p>
 					<RouteLink to={buildSavedFileReportPath(projectId, latestFileReportId)} navigate={navigate}>
@@ -218,6 +249,13 @@ export default function ExportPanel({
 						</Button>
 					))}
 				</div>
+				<ExportReceipt
+					download={download}
+					projectId={projectId}
+					suiteChangedAfterDownload={suiteChangedAfterDownload}
+					backToTestsPath={backToTestsPath}
+					navigate={navigate}
+				/>
 				<p className="helper-text">Filenames include the project name and export time in UTC.</p>
 			</div>
 			{executionReport}
