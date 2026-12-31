@@ -1,0 +1,51 @@
+import { test, expect } from "@playwright/test";
+import { seedAuthenticatedSession } from "./support/auth.js";
+import { installWorkspaceApi, workspaceSummaryFixture } from "./support/workspace.js";
+
+for (const width of [390, 1440]) {
+	test(`integration errors explain rejected settings and recover at ${width}px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 844 });
+		await installWorkspaceApi(page, { summary: workspaceSummaryFixture() });
+		await seedAuthenticatedSession(page);
+		await page.goto("/");
+		if (width === 390) await page.getByRole("button", { name: "Open workspace controls" }).click();
+		await page.getByRole("button", { name: "Open settings" }).click();
+		await page.getByRole("tab", { name: "Integrations" }).click();
+		const dialog = page.getByRole("dialog", { name: "Settings" });
+		for (const [name, provider, urlLabel] of [
+			["JIRA", "jira", "JIRA base URL"],
+			["Azure DevOps", "azure-devops", "Azure DevOps organization or project URL"],
+		]) {
+			let posts = 0;
+			await page.route(`**/integrations/${provider}/connection`, (route) => {
+				if (route.request().method() !== "POST") return route.fallback();
+				if (++posts === 1) return route.fulfill({ status: 422, json: { detail: "raw synthetic-token rejected" } });
+				return route.fulfill({
+					json: {
+						connected: true,
+						connection: { display_name: `${name} test user`, base_url: "https://example.test", organization_url: "https://example.test" },
+					},
+				});
+			});
+			const card = dialog.locator(".settings-integration-card").filter({ has: page.getByRole("heading", { name }) });
+			const submit = card.getByRole("button", { name: `Connect ${name}` });
+			const error = card.getByRole("alert");
+			await submit.click();
+			await expect(error).toContainText(`Enter your ${name}`);
+			expect(posts).toBe(0);
+			await card.getByRole("textbox", { name: urlLabel }).fill("https://example.test");
+			await expect(error).toHaveCount(0);
+			const token = card.locator("input[type=password]");
+			await token.fill("synthetic-token");
+			await submit.click();
+			await expect(error).toContainText(`Could not connect to ${name}`);
+			await expect(dialog).not.toContainText("synthetic-token");
+			await token.fill("replacement");
+			await expect(error).toHaveCount(0);
+			await submit.click();
+			await expect(card).toContainText(`${name} test user`);
+			await expect(error).toHaveCount(0);
+			expect(posts).toBe(2);
+		}
+	});
+}
