@@ -26,11 +26,65 @@ const requirementOption = (requirement) => (
 	</option>
 );
 
+// Match requirement_reconciliation.reference_key. A new import ID or label
+// alone does not add evidence to an unchanged requirement.
+function referenceKey(source) {
+	return JSON.stringify([
+		source.source_id,
+		source.source_version,
+		source.original_requirement_ids ?? [],
+		source.source_section ?? null,
+		source.excerpt ?? "",
+		source.excerpt_verified ?? false,
+	]);
+}
+
+function importEffect({ preview, current, decisions, counts, retiring, stale }) {
+	if (stale) return { description: "Compare again before applying." };
+	if (counts.needs_decision)
+		return {
+			description: `${counts.needs_decision} ${counts.needs_decision === 1 ? "requirement needs" : "requirements need"} a decision.`,
+		};
+	const changes = `Add ${counts.new || 0} · Update ${counts.updated || 0} · Retire ${retiring.length}`;
+	// Recovery compares against an earlier snapshot instead of today's baseline.
+	if (preview.recovery_snapshot_ids.length || preview.operation === "requirements.recovery")
+		return { description: `Compared with the saved baseline · ${changes}` };
+	if (counts.new || counts.updated || retiring.length) return { description: changes };
+	let unknown = false;
+	for (const { candidate_id, requirement } of preview.candidates) {
+		const choice = decisions[candidate_id];
+		if (choice.action === "skip") continue;
+		const saved = current.get(choice.target_requirement_uid)?.sources;
+		if (!requirement.sources?.length || !saved) {
+			// Some connectors leave source creation to the server.
+			unknown = true;
+			continue;
+		}
+		const known = new Set(saved.map(referenceKey));
+		if (requirement.sources.some((source) => !known.has(referenceKey(source))))
+			return {
+				label: "Save source evidence",
+				description:
+					"No requirement changes. Saving adds source evidence in a new revision, keeps approvals and marks dependent work stale.",
+			};
+	}
+	if (unknown)
+		return {
+			description:
+				"No requirement changes. Applying saves a new revision with any new source evidence and marks dependent work stale. Cancel to keep the current revision.",
+		};
+	return {
+		finishOnly: true,
+		description: "No requirement or source changes. Finish to close this import and keep the current revision and approvals.",
+	};
+}
+
 export default function RequirementImportReview({ preview, identity, revision, busy, error, stalePreview, onAction }) {
 	const heading = useRef(null);
 	const actionBar = useRef(null);
 	const filterControl = useRef(null);
 	const detailId = useId();
+	const effectId = useId();
 	const evidenceId = useId();
 	const evidenceFindings = preview.source_evidence_findings || [];
 	const [openCandidate, setOpenCandidate] = useState(null);
@@ -95,6 +149,7 @@ export default function RequirementImportReview({ preview, identity, revision, b
 	}, {});
 	const activeCount = current.size + (counts.new || 0) - retiring.length;
 	const stale = stalePreview || revision !== preview.base_project_revision;
+	const effect = importEffect({ preview, current, decisions, counts, retiring, stale });
 	const update = (candidate, value) => {
 		const choice =
 			value === "add" || value === "skip" || !value
@@ -368,32 +423,35 @@ export default function RequirementImportReview({ preview, identity, revision, b
 				</div>
 			)}
 			<div className="import-apply-bar" ref={actionBar}>
-				<span>
-					{stale
-						? "Compare again before applying."
-						: counts.needs_decision
-							? `${counts.needs_decision} requirement(s) need a decision.`
-							: "Ready to apply the reviewed changes."}
-				</span>
-				<Button variant="secondary" onClick={() => void finish("cancel")} disabled={busy}>
-					Cancel import
-				</Button>
+				<span id={effectId}>{effect.description}</span>
+				{!effect.finishOnly && (
+					<Button variant="secondary" onClick={() => void finish("cancel")} disabled={busy}>
+						Cancel import
+					</Button>
+				)}
 				<Button className="secondary" disabled={busy || Boolean(preview.recovery_snapshot_ids.length)} onClick={() => onAction("compare")}>
 					Compare again
 				</Button>
-				<Button
-					disabled={busy || stale || Boolean(counts.needs_decision) || (retiring.length > 0 && !confirm)}
-					onClick={() =>
-						void finish("apply", {
-							base_project_revision: preview.base_project_revision,
-							decisions: Object.values(decisions),
-							update_scope: scope,
-							confirm_retirements: confirm,
-						})
-					}
-				>
-					{busy ? "Saving…" : "Apply reviewed changes"}
-				</Button>
+				{effect.finishOnly ? (
+					<Button aria-describedby={effectId} disabled={busy} onClick={() => void finish("cancel")}>
+						Finish without changes
+					</Button>
+				) : (
+					<Button
+						aria-describedby={effectId}
+						disabled={busy || stale || Boolean(counts.needs_decision) || (retiring.length > 0 && !confirm)}
+						onClick={() =>
+							void finish("apply", {
+								base_project_revision: preview.base_project_revision,
+								decisions: Object.values(decisions),
+								update_scope: scope,
+								confirm_retirements: confirm,
+							})
+						}
+					>
+						{busy ? "Saving…" : effect.label || "Apply reviewed changes"}
+					</Button>
+				)}
 			</div>
 		</section>
 	);

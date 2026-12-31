@@ -481,18 +481,73 @@ test("cross-source update requires resolving ambiguity and retains requirement I
 test("retirement is confined to selected scope and requires confirming the list", async ({ page }) => {
 	const state = await setup(page);
 	await stage(page);
+	const apply = page.getByRole("button", { name: "Apply reviewed changes" });
+	await expect(apply).toHaveAccessibleDescription("Add 2 · Update 0 · Retire 0");
+	await openIncoming(page);
+	await page.getByLabel("Decision for incoming-1").selectOption("original-4");
+	await expect(apply).toHaveAccessibleDescription("Add 1 · Update 1 · Retire 0");
 	await page.getByText("Replacement scope (0 existing requirements)", { exact: true }).click();
 	const scope = page.locator(".import-scope");
 	await scope.getByRole("checkbox").nth(0).check();
 	await scope.getByRole("checkbox").nth(1).check();
 	await expect(page.getByRole("heading", { name: "Retiring (2)" })).toBeVisible();
-	await expect(page.getByRole("button", { name: "Apply reviewed changes" })).toBeDisabled();
+	await expect(apply).toHaveAccessibleDescription("Add 1 · Update 1 · Retire 2");
+	await expect(apply).toBeDisabled();
 	await page.getByRole("checkbox", { name: /Retire these 2 requirements/ }).check();
-	await page.getByRole("button", { name: "Apply reviewed changes" }).click();
+	await apply.click();
 	await expect(page.getByText("Retired requirements (2)", { exact: true })).toBeVisible();
 	await openRequirement(page, "REQ-003");
 	await expect(page.getByLabel("Review status for REQ-003", { exact: true })).toHaveValue("Approved");
-	expect(state.applies[0].update_scope).toEqual(["original-1", "original-2"]);
+	expect(state.applies[0]).toMatchObject({
+		update_scope: ["original-1", "original-2"],
+		confirm_retirements: true,
+		decisions: [
+			{ action: "update", target_requirement_uid: "original-4" },
+			{ action: "add", target_requirement_uid: null },
+		],
+	});
+	expect(state.getProject().current_snapshots.requirements.payload.import_changes).toMatchObject({ added: 1, updated: 1, retired: 2 });
+});
+
+test("retains the source write for new evidence on the same version, and skips it for a skipped row", async ({ page }) => {
+	const saved = originals[0];
+	const state = await setup(page, {
+		candidates: [
+			{
+				...incoming[0],
+				classification: "unchanged",
+				target_requirement_uid: saved.requirement_uid,
+				requirement: { ...saved, sources: [{ ...saved.sources[0], source_section: "Appendix" }] },
+			},
+		],
+	});
+	await stage(page);
+	await expect(page.getByRole("button", { name: "Save source evidence" })).toHaveAccessibleDescription(/new revision.*keeps approvals/);
+	await openIncoming(page, saved.text);
+	await page.getByLabel("Decision for incoming-1").selectOption("skip");
+	await page.getByRole("button", { name: "Finish without changes" }).click();
+	await expect(workbench(page)).toBeVisible();
+	expect(state.applies).toHaveLength(0);
+});
+
+test("explains the optional revision when a connector generates the reference on apply", async ({ page }) => {
+	const state = await setup(page, {
+		candidates: [
+			{
+				...incoming[0],
+				classification: "unchanged",
+				target_requirement_uid: originals[0].requirement_uid,
+				requirement: { ...incoming[0].requirement, text: originals[0].text },
+			},
+		],
+	});
+	await stage(page);
+	await expect(page.getByRole("button", { name: "Apply reviewed changes" })).toHaveAccessibleDescription(
+		/new revision with any new source evidence/
+	);
+	await page.getByRole("button", { name: "Cancel import" }).click();
+	await expect(workbench(page)).toBeVisible();
+	expect(state.applies).toHaveLength(0);
 });
 
 test("cancel preserves baseline and removes pending import", async ({ page }) => {

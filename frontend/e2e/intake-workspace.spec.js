@@ -176,14 +176,17 @@ async function fixture(page, { existing = false, failInitialContextSave = true, 
 			confirm_retirements: false,
 		});
 		expect(request.idempotency_key).toBeTruthy();
-		const added = pending.candidates.filter(({ target_requirement_uid }) => !target_requirement_uid).map(({ requirement }) => requirement);
+		const savedSource = (source) => ({ ...source, import_id: pending.import_id });
+		const added = pending.candidates
+			.filter(({ target_requirement_uid }) => !target_requirement_uid)
+			.map(({ requirement }) => ({ ...requirement, sources: requirement.sources.map(savedSource) }));
 		const kept = existingRows.map((row) => {
 			const match = pending.candidates.find(({ target_requirement_uid }) => target_requirement_uid === row.requirement_uid);
 			const additional = (match?.requirement.sources || []).filter(
 				(source) =>
 					!row.sources.some(({ source_id, source_version }) => source_id === source.source_id && source_version === source.source_version)
 			);
-			return { ...row, sources: [...row.sources, ...additional] };
+			return { ...row, sources: [...row.sources, ...additional.map(savedSource)] };
 		});
 		const requirements = [...kept, ...added];
 		const project = update((current) => {
@@ -419,7 +422,7 @@ test("pasted requirements recover separately across tabs, parse and clear", asyn
 	const body = (await request).postData();
 	expect(body).toContain(source);
 	expect(body).not.toContain(otherSource);
-	await button(comparison(page), "Cancel import").click();
+	await button(comparison(page), "Finish without changes").click();
 	await expect(comparison(page)).toHaveCount(0);
 	await button(page, "Import requirements").click();
 	await expect(text(page)).toHaveValue(source);
@@ -484,7 +487,9 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		await pendingNotice.getByRole("link", { name: "Inputs", exact: true }).press("Enter");
 		await expect(comparison(page)).toBeVisible();
 		expect(getProject().current_snapshots.requirements).toBeUndefined();
-		await button(page, "Apply reviewed changes").click();
+		const apply = button(comparison(page), "Apply reviewed changes");
+		await expect(apply).toHaveAccessibleDescription(/Add 2 · Update 0 · Retire 0/);
+		await apply.click();
 		await expect(comparison(page)).toHaveCount(0);
 		await expect(button(page, "Review scope")).toBeFocused();
 		await expect(page).toHaveURL(`${root}/inputs`);
@@ -545,10 +550,23 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 
 		await workspace(page, "Inputs").press("Enter");
 		await expect(notesInput(page)).toHaveValue(notes);
+		const beforeRepeat = getProject();
 		await comparePastedSource(page);
 		await expect(comparison(page)).toContainText("Unchanged (2)");
-		await button(page, "Apply reviewed changes").click();
+		await expect(apply).toHaveCount(0);
+		await expect(button(comparison(page), "Save source evidence")).toHaveCount(0);
+		const finish = button(comparison(page), "Finish without changes");
+		await expect(finish).toHaveAccessibleDescription(/No requirement or source changes\./);
+		await finish.press("Enter");
 		await expect(comparison(page)).toHaveCount(0);
+		await expect(button(page, "Import requirements")).toBeFocused();
+		expect(getProject()).toEqual(beforeRepeat);
+		const [imports] = await Promise.all([page.waitForResponse(`**${root}/requirement-imports`), page.reload()]);
+		expect(await imports.json()).toEqual([]);
+		await expect(heading(page, "Context Inputs")).toBeVisible();
+		await expect(comparison(page)).toHaveCount(0);
+		await expect(button(page, "Review import: pasted-requirements.md")).toHaveCount(0);
+		expect(getProject()).toEqual(beforeRepeat);
 		await workspace(page, "Review").press("Enter");
 		await expect(page.getByText(/1\/2 approved/)).toBeVisible();
 		await page.getByRole("button", { name: /^Review REQ-101:/ }).click();
@@ -563,7 +581,7 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 			`PATCH ${root}`,
 			`PATCH ${root}/requirements/reviews`,
 			"POST /requirements/parse",
-			`POST ${root}/requirement-imports/import-2/apply`,
+			`DELETE ${root}/requirement-imports/import-2`,
 		]);
 		expect(errors).toEqual([]);
 	});
@@ -620,8 +638,12 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		expect(writes.at(-1)).toBe("POST /requirements/parse");
 		await button(comparison(page), "Compare again").click();
 		await expect(comparison(page).getByText(`${uploadName} · Revision ${revisedProject.current_revision}`, { exact: true })).toBeVisible();
-		await expect(apply).toBeEnabled();
-		await apply.click();
+		await expect(apply).toHaveCount(0);
+		await expect(button(comparison(page), "Finish without changes")).toHaveCount(0);
+		const saveEvidence = button(comparison(page), "Save source evidence");
+		await expect(saveEvidence).toHaveAccessibleDescription(/No requirement changes.*source evidence/i);
+		await expect(saveEvidence).toBeEnabled();
+		await saveEvidence.press("Enter");
 		await expect(comparison(page)).toHaveCount(0);
 		await button(page, "Review scope").press("Enter");
 		await page.reload();
@@ -645,7 +667,10 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 			content_version: 1,
 			review_status: "Approved",
 		});
-		expect(saved[0].sources).toEqual([...rows[0].sources, ...uploadedRequirement.sources]);
+		expect(saved[0].sources).toEqual([
+			{ ...rows[0].sources[0], import_id: "import-1" },
+			{ ...uploadedRequirement.sources[0], import_id: "import-4" },
+		]);
 		expect(getProject().current_revision).toBe(revisedProject.current_revision + 1);
 		expect(writes).toEqual([
 			"POST /requirements/parse",
