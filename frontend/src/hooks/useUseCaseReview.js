@@ -64,6 +64,7 @@ export default function useUseCaseReview({
 		projectId,
 		snapshotId,
 		name: "use-case-decision",
+		perTab: true,
 		initialValue: { decision: "", comment: "", revision: baseProjectRevision },
 	});
 	const { decision, comment } = recovery.value;
@@ -107,7 +108,9 @@ export default function useUseCaseReview({
 			return;
 		}
 		setOutcome((current) => ({
-			status: current.status === "success" && !snapshotChanged ? "success" : "idle",
+			// A refresh may replace the snapshot in the same render that completes a save.
+			// Preserve success so the submitted dialog closes even when that happens.
+			status: current.status === "success" ? "success" : "idle",
 			error: "",
 			conflict: null,
 			response: null,
@@ -135,6 +138,15 @@ export default function useUseCaseReview({
 		},
 		[]
 	);
+
+	const commitDecisionDraft = useCallback((submitted) => {
+		committedDraftRef.current = submitted;
+		recoveryRef.current.clear({
+			keepVisible: true,
+			matches: (draft) =>
+				draft.revision === submitted.revision && draft.decision === submitted.decision && draft.comment === submitted.comment,
+		});
+	}, []);
 
 	const pendingApproval = continuation?.pendingRequest;
 	const approvalReceipt = continuation?.receipt;
@@ -190,13 +202,13 @@ export default function useUseCaseReview({
 			attempt.requestId,
 			"generate_tests"
 		);
-		committedDraftRef.current = recoveryRef.current.value;
-		recoveryRef.current.clear({ keepVisible: true });
+		commitDecisionDraft(attempt.draft);
 		setOutcome({ ...initialOutcome(), status: "success", announcement: "Use Cases approved." });
 	}, [
 		approvalReceipt,
 		approvalRun,
 		baseProjectRevision,
+		commitDecisionDraft,
 		decision,
 		identity,
 		pendingApproval,
@@ -237,7 +249,8 @@ export default function useUseCaseReview({
 	const submit = useCallback(
 		async (options = {}) => {
 			const scenarioReviews = options.scenarioReviews;
-			if (!scenarioReviews && recoveryRef.current.value.revision !== baseProjectRevision) {
+			const draft = recoveryRef.current.value;
+			if (!scenarioReviews && draft.revision !== baseProjectRevision) {
 				setOutcome({
 					status: "conflict",
 					error: "This draft belongs to an older project revision. Reload and review your decision before saving.",
@@ -309,7 +322,7 @@ export default function useUseCaseReview({
 
 			submittingRef.current = true;
 			namedApprovalRef.current = generateTests
-				? { projectScope, snapshotId, requestId, fingerprint, baseRevision: baseProjectRevision, sequence }
+				? { projectScope, snapshotId, requestId, fingerprint, baseRevision: baseProjectRevision, sequence, draft }
 				: null;
 			if (generateTests) {
 				approval.begin({ requestId, fingerprint, baseRevision: baseProjectRevision, stage: "generate_tests", template });
@@ -330,14 +343,13 @@ export default function useUseCaseReview({
 				if (!isCurrent()) {
 					return null;
 				}
-				if (!scenarioReviews) committedDraftRef.current = recoveryRef.current.value;
 				if (generateTests) {
 					namedApprovalRef.current = null;
 					approval.accept(response, requestId, "generate_tests");
 				}
 				retryIdentityRef.current = null;
 				// Only a whole-plan decision consumes the decision draft.
-				if (!scenarioReviews) recoveryRef.current.clear({ keepVisible: true });
+				if (!scenarioReviews) commitDecisionDraft(draft);
 				activeRequestRef.current = { ...activeRequestRef.current, phase: "committed" };
 				setOutcome({
 					status: "submitting",
@@ -425,7 +437,7 @@ export default function useUseCaseReview({
 				}
 			}
 		},
-		[baseProjectRevision, comment, decision, identity, projectId, projectScope, requestScope, snapshotId]
+		[baseProjectRevision, comment, commitDecisionDraft, decision, identity, projectId, projectScope, requestScope, snapshotId]
 	);
 
 	const reloadLatest = useCallback(async () => {
