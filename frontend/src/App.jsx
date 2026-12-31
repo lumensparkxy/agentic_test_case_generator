@@ -428,6 +428,13 @@ export default function App() {
 		isParsing,
 		setIsParsing,
 	} = useRequirementWorkflowState();
+	// Unlike the workflow, the native file selection does not survive route changes.
+	const requirementFileRef = useCallback(
+		(input) => {
+			if (!input) setFile(null);
+		},
+		[setFile]
+	);
 	const {
 		appLink,
 		setAppLink,
@@ -6060,7 +6067,13 @@ export default function App() {
 												<div className="panel-form">
 													<Field className="form-group">
 														<label>Requirements file</label>
-														<Input type="file" accept=".md,.docx,.xlsx" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+														<Input
+															key={currentProjectId}
+															ref={requirementFileRef}
+															type="file"
+															accept=".md,.docx,.xlsx"
+															onChange={(e) => setFile(e.target.files?.[0] || null)}
+														/>
 													</Field>
 													<Button
 														onClick={() => parseRequirements(false)}
