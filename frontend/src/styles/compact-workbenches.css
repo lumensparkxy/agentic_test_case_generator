@@ -305,6 +305,7 @@
 }
 
 .import-apply-bar > span {
+	flex: 1 1 16rem;
 	margin-inline-end: auto;
 }
 
