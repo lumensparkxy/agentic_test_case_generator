@@ -357,6 +357,49 @@ test("returning from Context requires an explicit file selection before parsing"
 	expect(errors).toEqual([]);
 });
 
+test("pasted requirements recover separately across tabs, parse and clear", async ({ page, context }) => {
+	const other = await context.newPage();
+	const first = await fixture(page, { existing: true });
+	const second = await fixture(other, { existing: true });
+	const path = `${root}/${process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "inputs" : "requirements"}`;
+	const text = (tab) => tab.getByLabel("Requirements text", { exact: true });
+	const openPaste = async (tab) => {
+		await tab.goto(path);
+		await button(tab, "Import requirements").click();
+		await tab.getByRole("radio", { name: "Paste text", exact: true }).check();
+	};
+	const otherSource = "Only managers can refund an order after 30 days.";
+	await Promise.all([openPaste(page), openPaste(other)]);
+	await text(page).fill(source);
+	await text(other).fill(otherSource);
+	await Promise.all([openPaste(page), openPaste(other)]);
+	await expect(text(page)).toHaveValue(source);
+	await expect(text(other)).toHaveValue(otherSource);
+	expect([...first.writes, ...second.writes]).toEqual([]);
+
+	const request = page.waitForRequest("**/requirements/parse");
+	await button(page, "Parse Requirements").click();
+	await expect(comparison(page)).toBeVisible();
+	const body = (await request).postData();
+	expect(body).toContain(source);
+	expect(body).not.toContain(otherSource);
+	await button(comparison(page), "Cancel import").click();
+	await expect(comparison(page)).toHaveCount(0);
+	await button(page, "Import requirements").click();
+	await expect(text(page)).toHaveValue(source);
+	await text(page).clear();
+	await Promise.all([openPaste(page), openPaste(other)]);
+	await expect(text(page)).toHaveValue("");
+	await expect(button(page, "Parse Requirements")).toBeDisabled();
+	await expect(text(other)).toHaveValue(otherSource);
+	const reopened = await context.newPage();
+	const third = await fixture(reopened, { existing: true });
+	await openPaste(reopened);
+	await expect(text(reopened)).toHaveValue(otherSource);
+	expect(first.writes).toEqual(["POST /requirements/parse", `DELETE ${root}/requirement-imports/import-1`]);
+	expect([...second.writes, ...third.writes, ...first.errors, ...second.errors, ...third.errors]).toEqual([]);
+});
+
 test("changing source mode drops the old file and preserves the pasted draft", async ({ page }) => {
 	const { writes, errors } = await fixture(page, { existing: true });
 	await page.goto(`${root}/${process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "inputs" : "requirements"}`);

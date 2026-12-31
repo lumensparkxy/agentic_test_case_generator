@@ -1174,6 +1174,7 @@ export default function App() {
 		projectId: currentProjectId,
 		snapshotId: currentProject?.current_snapshots?.requirements?.snapshot_id || "empty",
 		name: "pasted-requirements",
+		perTab: true,
 		initialValue: "",
 	});
 	const sourceCaseSnapshot = `${currentProjectId}:${currentProject?.current_snapshots?.test_cases?.snapshot_id || "draft"}`;
@@ -6089,7 +6090,10 @@ export default function App() {
 														id="pasted-requirements"
 														rows={9}
 														value={pasteDraft.value}
-														onChange={(e) => pasteDraft.setValue(e.target.value)}
+														onChange={(e) => {
+															if (e.target.value) pasteDraft.setValue(e.target.value);
+															else pasteDraft.clear({ matches: (text) => text === pasteDraft.value, retain: () => "" });
+														}}
 														placeholder="Paste business rules, acceptance criteria or a requirement document…"
 													/>
 													<p className="helper-text">
