@@ -98,8 +98,12 @@
 	color: var(--text-muted);
 }
 
-.settings-integration-card .jira-connected-actions {
+.settings-integration-card .jira-connected-actions,
+.settings-integration-card .jira-connection-actions {
 	scroll-margin-block: 8px;
+}
+.settings-integration-card button[aria-busy="true"] {
+	cursor: progress;
 }
 
 .jira-connected-actions,

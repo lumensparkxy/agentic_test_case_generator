@@ -1,6 +1,5 @@
-import ConnectedActions from "./ConnectedActions";
-import { Alert } from "../ui/surfaces";
-import { Field, Input, Button } from "../ui/controls";
+import ConnectionActions from "./ConnectionActions";
+import { Field, Input } from "../ui/controls";
 export default function JiraConnectionSettings({
 	jiraConnected,
 	jiraConnection,
@@ -71,28 +70,26 @@ export default function JiraConnectionSettings({
 							onChange={(event) => setJiraConnectionForm((prev) => ({ ...prev, apiToken: event.target.value }))}
 						/>
 					</Field>
-					<div ref={actionsRef} className="panel-form button-row jira-connection-actions">
-						{error && (
-							<Alert role="alert" tone="danger">
-								{error}
-							</Alert>
-						)}
-						<Button onClick={connect} disabled={authActionDisabled || isSavingJiraConnection || isJiraConnectionLoading}>
-							{isSavingJiraConnection ? "⏳ Connecting..." : "Connect JIRA"}
-						</Button>
-						{isJiraConnectionLoading && <span className="helper-text">Refreshing JIRA connection…</span>}
-					</div>
+					<ConnectionActions
+						provider="JIRA"
+						actionsRef={actionsRef}
+						error={error}
+						disabled={authActionDisabled}
+						refreshing={isJiraConnectionLoading}
+						pending={isSavingJiraConnection}
+						onAction={connect}
+					/>
 				</div>
 			) : (
-				<ConnectedActions
+				<ConnectionActions
 					provider="JIRA"
 					actionsRef={actionsRef}
 					error={error}
 					disabled={authActionDisabled}
 					refreshing={isJiraConnectionLoading}
-					deleting={isDeletingJiraConnection}
+					pending={isDeletingJiraConnection}
 					refresh={() => refreshJiraConnectionStatus(currentUser)}
-					disconnect={disconnect}
+					onAction={disconnect}
 				/>
 			)}
 		</div>
