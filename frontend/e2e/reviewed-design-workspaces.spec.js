@@ -334,6 +334,7 @@ async function setup(
 				historical: true,
 				stale: false,
 				evidence: {
+					source_project_revision: publishedReport.payload.source_project_revision,
 					suite_snapshot_id: suiteId,
 					source_snapshot_ids: { ...sourceIds, test_cases: suiteId },
 					exported_at: "2026-07-17T12:35:00Z",
@@ -364,7 +365,14 @@ async function setup(
 			approved,
 			source_snapshot_id: body.source_snapshot_id,
 			metadata: classification,
-			payload: { format, source: "export", ...classification, approved, draft_override_reason: body.draft_override_reason },
+			payload: {
+				format,
+				source: "export",
+				...classification,
+				approved,
+				source_project_revision: body.base_project_revision,
+				draft_override_reason: body.draft_override_reason,
+			},
 		};
 		publishedReport = report;
 		project.current_snapshots.reports = report;
@@ -451,6 +459,13 @@ async function expectFocusedReceipt(page, message, sourceRevision) {
 	await expect(receipt).toBeInViewport({ ratio: 1 });
 	await expect(exactReport(page)).toBeFocused();
 	await expect(exactReport(page)).toBeInViewport({ ratio: 1 });
+}
+
+async function expectPublishedRevisions(page, source, current) {
+	const report = page.getByRole("region", { name: "Saved file report", exact: true });
+	await expect(report.locator('dt:text-is("Source project revision") + dd')).toHaveText(String(source));
+	await expect(report.locator('dt:text-is("Report publication revision") + dd')).toHaveText(String(source + 1));
+	await expect(report.locator('dt:text-is("Current project revision") + dd')).toHaveText(String(current));
 }
 
 test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspace-only" }, () => {
@@ -639,9 +654,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		await exactReport(page).press("Enter");
 		await expect(page.getByRole("heading", { name: "Saved file report", exact: true })).toBeVisible();
 		await expect(page.getByText("Draft", { exact: true })).toBeVisible();
-		await expect(page.getByRole("region", { name: "Saved file report" })).toContainText(
-			new RegExp(`Project revision\\s*${sourceRevision + 1}(?!\\d)`)
-		);
+		await expectPublishedRevisions(page, sourceRevision, project.current_revision);
 		await expect(page.getByText(reason, { exact: true })).toBeVisible();
 		expect(reportReads).toContain(reportId);
 		expect(writes).toEqual(["POST /export/json"]);
@@ -671,6 +684,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 		const report = page.getByRole("region", { name: "Saved file report" });
 		await expect(report.getByText("Draft", { exact: true })).toBeVisible();
 		await expect(report.getByText("CSV", { exact: true })).toBeVisible();
+		await expectPublishedRevisions(page, sourceRevision, project.current_revision);
 		await expect(report).toContainText(reason);
 		expect(reportReads).toEqual([reportId]);
 	});
@@ -999,7 +1013,7 @@ test.describe("Exact suite evidence across Review and Deliver", { tag: "@workspa
 			await expect(report).toContainText(reportId);
 			await expect(report).toContainText("Historical");
 			await expect(report).toContainText(kind);
-			await expect(report).toContainText(new RegExp(`Project revision\\s*${sourceRevision + 1}(?!\\d)`));
+			await expectPublishedRevisions(page, sourceRevision, sourceRevision + 2);
 			await expect(report).toContainText("JSON");
 			await report.getByText("Original saved cases", { exact: true }).press("Enter");
 			await expect(report).toContainText(testCase.artifact_version_id);

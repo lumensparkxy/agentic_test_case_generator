@@ -106,6 +106,7 @@ export default function ExportPanel({
 				key={JSON.stringify([accountId, projectId, savedFileReportLink.reportId])}
 				accountId={accountId}
 				projectId={projectId}
+				currentProjectRevision={currentProject.current_revision}
 				reportId={savedFileReportLink.reportId}
 				location={location}
 				request={request}

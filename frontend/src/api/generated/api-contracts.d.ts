@@ -1373,6 +1373,7 @@ export interface SavedFileReportEvidence {
 	human_review_status: "approved" | "changes_requested" | "unavailable";
 	machine_review_status: "approved" | "failed" | "unavailable";
 	requirement_ids: Array<string>;
+	source_project_revision?: number | null;
 	source_snapshot_ids: Record<string, string>;
 	suite_snapshot_id: string | null;
 }

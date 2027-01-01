@@ -1177,6 +1177,7 @@ class ExportPublicationTests(unittest.TestCase):
         evidence = original["evidence"]
         self.assertEqual((original["format"], original["delivery_kind"], original["legacy_approved"]), ("excel", "reviewed_design", False))
         self.assertEqual(original["project_revision"], original_report.project_revision)
+        self.assertEqual(evidence["source_project_revision"], int(result.headers["X-Export-Source-Revision"]))
         self.assertEqual(evidence["suite_snapshot_id"], original_suite.snapshot_id)
         self.assertEqual(evidence["requirement_ids"], ["REQ-1", "REQ-2", "REQ-3"])
         self.assertEqual(evidence["design_delivery"]["scenario_decision"], "approved")
@@ -1217,6 +1218,8 @@ class ExportPublicationTests(unittest.TestCase):
             self.assertEqual(draft_response.status_code, 200, draft_response.text)
             draft = draft_response.json()
             self.assertEqual((draft["delivery_kind"], draft["historical"], draft["stale"]), ("draft", False, True))
+            self.assertEqual(draft["project_revision"], later_report.project_revision)
+            self.assertEqual(draft["evidence"]["source_project_revision"], int(result.headers["X-Export-Source-Revision"]))
             self.assertEqual(draft["evidence"]["draft_override_reason"], reason)
             self.assertEqual(draft["evidence"]["case_versions"][0]["case_version_id"], "later-version")
             case = self.http.get(

@@ -36,6 +36,7 @@ const reports = {
 		historical: true,
 		stale: false,
 		evidence: {
+			source_project_revision: 7,
 			source_snapshot_ids: { requirements: "booking-requirements-v1", use_cases: "booking-plan-v1", test_cases: priorSuite },
 			suite_snapshot_id: priorSuite,
 			exported_at: "2026-07-17T12:35:00Z",
@@ -80,6 +81,7 @@ const reports = {
 		historical: false,
 		stale: true,
 		evidence: {
+			source_project_revision: 11,
 			source_snapshot_ids: { test_cases: newerSuite },
 			suite_snapshot_id: newerSuite,
 			exported_at: "2026-07-17T12:45:00Z",
@@ -188,6 +190,13 @@ async function setup(page, { failOnce = false, delayEarlier = false } = {}) {
 	return { workspace, writes, reads, errors, earlierGate };
 }
 
+async function expectRevisions(page, source, publication) {
+	const report = surface(page);
+	await expect(report.locator('dt:text-is("Source project revision") + dd')).toHaveText(String(source));
+	await expect(report.locator('dt:text-is("Report publication revision") + dd')).toHaveText(String(publication));
+	await expect(report.locator('dt:text-is("Current project revision") + dd')).toHaveText(String(project.project_revision));
+}
+
 test("opens the exact file from Reports and retains its original case after a newer export", { tag: "@p1" }, async ({ page }, testInfo) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const api = await setup(page);
@@ -199,6 +208,7 @@ test("opens the exact file from Reports and retains its original case after a ne
 	await expect(surface(page)).toContainText(priorReport);
 	await expect(surface(page)).toContainText("Reviewed design");
 	await expect(surface(page)).toContainText("Historical");
+	await expectRevisions(page, 7, 8);
 	await expect(surface(page).getByRole("heading", { name: "Saved file report", exact: true })).toBeFocused();
 	await expect(page.getByRole("heading", { name: "Export Test Cases", exact: true })).toHaveCount(0);
 	await expectNoDocumentOverflow(page);
@@ -214,6 +224,8 @@ test("opens the exact file from Reports and retains its original case after a ne
 	await expect(page.getByRole("heading", { name: "Export Test Cases", exact: true })).toBeVisible();
 	await page.getByRole("link", { name: "Open latest saved file report", exact: true }).click();
 	await expect(surface(page)).toContainText(newerReport);
+	await expect(surface(page).getByText("Draft", { exact: true })).toBeVisible();
+	await expectRevisions(page, 11, 12);
 
 	api.workspace.setSummary(summary(newerReport));
 	await page.goto("/");
@@ -228,6 +240,20 @@ test("opens the exact file from Reports and retains its original case after a ne
 	await expect(surface(page)).toContainText("Stale");
 	await page.goto(pathFor(priorReport, enabled ? "reports" : "deliver"));
 	await expect(surface(page)).toContainText(priorReport);
+	expect(api.writes).toEqual([]);
+	expect(api.errors).toEqual([]);
+});
+
+test("legacy report evidence keeps its classification without inventing a source revision", async ({ page }) => {
+	const api = await setup(page);
+	const legacy = structuredClone(reports[priorReport]);
+	delete legacy.evidence.source_project_revision;
+	await page.route(`**${root}/reports/${priorReport}`, (route) => route.fulfill({ json: legacy }));
+	await page.goto(pathFor(priorReport));
+	await expect(surface(page)).toContainText(priorReport);
+	await expect(surface(page)).toContainText("Reviewed design");
+	await expect(surface(page)).toContainText(priorSuite);
+	await expectRevisions(page, "Not recorded", 8);
 	expect(api.writes).toEqual([]);
 	expect(api.errors).toEqual([]);
 });
@@ -277,6 +303,7 @@ test("retries only the same lookup and preserves a sparse older header", async (
 	await surface(page).getByRole("button", { name: "Retry saved report", exact: true }).click();
 	await expect(surface(page)).toContainText(sparseReport);
 	await expect(surface(page)).toContainText("Excel");
+	await expectRevisions(page, "Not recorded", 4);
 	await expect(surface(page).getByText("Original saved cases", { exact: true })).toHaveCount(0);
 	expect(api.reads).toEqual([sparseReport, sparseReport]);
 	await page.goto(`${pathFor(sparseReport)}&run=another-record`);
