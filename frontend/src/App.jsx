@@ -3190,10 +3190,7 @@ export default function App() {
 		setStatus("Disconnecting JIRA Cloud...");
 		try {
 			const res = await apiRequest("/integrations/jira/connection", { method: "DELETE" });
-			if (!res.ok) {
-				const errorMessage = await parseApiError(res, "Failed to delete JIRA connection");
-				throw new Error(errorMessage);
-			}
+			if (!res.ok) throw new Error();
 			setJiraConnectionStatus(EMPTY_JIRA_CONNECTION_STATUS);
 			setJiraConnectionForm(buildJiraConnectionForm(null, currentUser));
 			setJiraProjects([]);
@@ -3203,8 +3200,10 @@ export default function App() {
 			setJiraIssueResults([]);
 			setSelectedJiraIssueKey("");
 			setStatus("Disconnected from JIRA Cloud.");
-		} catch (error) {
-			setStatus(`JIRA disconnect failed: ${error.message}`);
+		} catch {
+			const message = "Could not confirm the JIRA disconnect. Refresh the status or retry.";
+			setStatus(message);
+			return message;
 		} finally {
 			setIsDeletingJiraConnection(false);
 		}
@@ -3257,10 +3256,7 @@ export default function App() {
 		setStatus("Disconnecting Azure DevOps...");
 		try {
 			const res = await apiRequest("/integrations/azure-devops/connection", { method: "DELETE" });
-			if (!res.ok) {
-				const errorMessage = await parseApiError(res, "Failed to delete Azure DevOps connection");
-				throw new Error(errorMessage);
-			}
+			if (!res.ok) throw new Error();
 			setAzureDevOpsConnectionStatus(EMPTY_AZURE_DEVOPS_CONNECTION_STATUS);
 			setAzureDevOpsConnectionForm(buildAzureDevOpsConnectionForm(null, currentUser));
 			setAzureDevOpsProjects([]);
@@ -3270,8 +3266,10 @@ export default function App() {
 			setAzureDevOpsWorkItemResults([]);
 			setSelectedAzureDevOpsWorkItemId("");
 			setStatus("Disconnected from Azure DevOps.");
-		} catch (error) {
-			setStatus(`Azure DevOps disconnect failed: ${error.message}`);
+		} catch {
+			const message = "Could not confirm the Azure DevOps disconnect. Refresh the status or retry.";
+			setStatus(message);
+			return message;
 		} finally {
 			setIsDeletingAzureDevOpsConnection(false);
 		}

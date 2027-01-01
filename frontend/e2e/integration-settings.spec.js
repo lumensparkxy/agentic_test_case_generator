@@ -3,6 +3,77 @@ import { seedAuthenticatedSession } from "./support/auth.js";
 import { expectVisuallyContained, settleLayout } from "./support/layout.js";
 import { createDeferred, installWorkspaceApi, workspaceSummaryFixture } from "./support/workspace.js";
 
+const providers = [
+	["JIRA", "jira"],
+	["Azure DevOps", "azure-devops"],
+];
+for (const [width, height] of [
+	[320, 568],
+	[1440, 844],
+]) {
+	for (const [name, provider] of providers) {
+		test(`failed ${name} disconnect keeps the account and offers keyboard retry at ${width}px`, async ({ page }, testInfo) => {
+			await page.setViewportSize({ width, height });
+			await installWorkspaceApi(page, { summary: workspaceSummaryFixture() });
+			await seedAuthenticatedSession(page);
+			const deletes = [];
+			for (const [label, id] of providers) {
+				let connected = true;
+				const connection = {
+					display_name: `${label} test user`,
+					base_url: "https://example.test",
+					organization_url: "https://example.test",
+				};
+				await page.route(`**/integrations/${id}/connection`, (route) => {
+					if (route.request().method() === "GET") {
+						return route.fulfill({ json: { connected, connection: connected ? connection : null } });
+					}
+					expect(route.request().method()).toBe("DELETE");
+					deletes.push(id);
+					if (deletes.length === 1) return route.fulfill({ status: 503, json: { detail: "Refused synthetic-secret-682" } });
+					connected = false;
+					return route.fulfill({ status: 204 });
+				});
+			}
+			await page.goto("/");
+			if (width <= 390) await page.getByRole("button", { name: "Open workspace controls" }).click();
+			await page.getByRole("button", { name: "Open settings" }).click();
+			const dialog = page.getByRole("dialog", { name: "Settings" });
+			await dialog.getByRole("tab", { name: "Integrations" }).click();
+			const panel = dialog.getByRole("tabpanel");
+			const cardFor = (label) => panel.locator(".settings-integration-card").filter({ has: page.getByRole("heading", { name: label }) });
+			const card = cardFor(name);
+			const otherName = name === "JIRA" ? "Azure DevOps" : "JIRA";
+			const other = cardFor(otherName);
+			const error = card.getByRole("alert");
+			const retry = card.getByRole("button", { name: `Retry disconnect ${name}`, exact: true });
+			await card.getByRole("button", { name: `Disconnect ${name}`, exact: true }).press("Enter");
+			await expect(error).toContainText(name);
+			await expect(page.locator("body")).not.toContainText("synthetic-secret-682");
+			await expect(card.getByText("Connected", { exact: true })).toBeVisible();
+			await expect(card).toContainText(`${name} test user`);
+			await expect(retry).toBeFocused();
+			for (const item of [error, retry]) {
+				await expect(item).toBeInViewport({ ratio: 0.99 });
+				await expectVisuallyContained(item, panel);
+			}
+			await expect(other.getByRole("alert")).toHaveCount(0);
+			await expect(other.getByRole("button", { name: `Disconnect ${otherName}`, exact: true })).toBeEnabled();
+			expect(deletes).toEqual([provider]);
+			await page.screenshot({ path: testInfo.outputPath(`${provider}-disconnect-retry-${width}.png`) });
+			await page.keyboard.press("Enter");
+			await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+			await expect(card.getByRole("button", { name: `Connect ${name}`, exact: true })).toBeEnabled();
+			await expect(card).not.toContainText(`${name} test user`);
+			await expect(error).toHaveCount(0);
+			await expect(retry).toHaveCount(0);
+			await expect(other).toContainText(`${otherName} test user`);
+			await expect(other.getByText("Connected", { exact: true })).toBeVisible();
+			expect(deletes).toEqual([provider, provider]);
+		});
+	}
+}
+
 for (const [width, height] of [
 	[320, 568],
 	[390, 844],

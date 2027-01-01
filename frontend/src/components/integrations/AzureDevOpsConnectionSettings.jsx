@@ -1,3 +1,4 @@
+import ConnectedActions from "./ConnectedActions";
 import { Alert } from "../ui/surfaces";
 import { Field, Input, Button } from "../ui/controls";
 export default function AzureDevOpsConnectionSettings({
@@ -16,7 +17,7 @@ export default function AzureDevOpsConnectionSettings({
 	isAzureDevOpsConnectionLoading,
 	refreshAzureDevOpsConnectionStatus,
 	currentUser,
-	deleteStoredAzureDevOpsConnection,
+	disconnect,
 	isDeletingAzureDevOpsConnection,
 }) {
 	return (
@@ -89,22 +90,16 @@ export default function AzureDevOpsConnectionSettings({
 					</div>
 				</div>
 			) : (
-				<div className="jira-connected-actions">
-					<Button
-						className="secondary"
-						onClick={() => refreshAzureDevOpsConnectionStatus(currentUser)}
-						disabled={authActionDisabled || isAzureDevOpsConnectionLoading}
-					>
-						{isAzureDevOpsConnectionLoading ? "Refreshing Azure DevOps status…" : "Refresh Azure DevOps status"}
-					</Button>
-					<Button
-						className="secondary"
-						onClick={deleteStoredAzureDevOpsConnection}
-						disabled={authActionDisabled || isDeletingAzureDevOpsConnection}
-					>
-						{isDeletingAzureDevOpsConnection ? "Disconnecting Azure DevOps…" : "Disconnect Azure DevOps"}
-					</Button>
-				</div>
+				<ConnectedActions
+					provider="Azure DevOps"
+					actionsRef={actionsRef}
+					error={error}
+					disabled={authActionDisabled}
+					refreshing={isAzureDevOpsConnectionLoading}
+					deleting={isDeletingAzureDevOpsConnection}
+					refresh={() => refreshAzureDevOpsConnectionStatus(currentUser)}
+					disconnect={disconnect}
+				/>
 			)}
 		</div>
 	);
