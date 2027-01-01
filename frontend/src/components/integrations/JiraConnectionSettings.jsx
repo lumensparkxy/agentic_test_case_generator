@@ -1,3 +1,4 @@
+import ConnectedActions from "./ConnectedActions";
 import { Alert } from "../ui/surfaces";
 import { Field, Input, Button } from "../ui/controls";
 export default function JiraConnectionSettings({
@@ -16,7 +17,7 @@ export default function JiraConnectionSettings({
 	isJiraConnectionLoading,
 	refreshJiraConnectionStatus,
 	currentUser,
-	deleteStoredJiraConnection,
+	disconnect,
 	isDeletingJiraConnection,
 }) {
 	return (
@@ -83,18 +84,16 @@ export default function JiraConnectionSettings({
 					</div>
 				</div>
 			) : (
-				<div className="jira-connected-actions">
-					<Button
-						className="secondary"
-						onClick={() => refreshJiraConnectionStatus(currentUser)}
-						disabled={authActionDisabled || isJiraConnectionLoading}
-					>
-						{isJiraConnectionLoading ? "Refreshing JIRA status…" : "Refresh JIRA status"}
-					</Button>
-					<Button className="secondary" onClick={deleteStoredJiraConnection} disabled={authActionDisabled || isDeletingJiraConnection}>
-						{isDeletingJiraConnection ? "Disconnecting JIRA…" : "Disconnect JIRA"}
-					</Button>
-				</div>
+				<ConnectedActions
+					provider="JIRA"
+					actionsRef={actionsRef}
+					error={error}
+					disabled={authActionDisabled}
+					refreshing={isJiraConnectionLoading}
+					deleting={isDeletingJiraConnection}
+					refresh={() => refreshJiraConnectionStatus(currentUser)}
+					disconnect={disconnect}
+				/>
 			)}
 		</div>
 	);

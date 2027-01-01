@@ -10,7 +10,7 @@ const IntegrationSettings = deferWorkspace(() => import("./IntegrationSettings")
 const KnowledgePanel = deferWorkspace(() => import("../knowledge/KnowledgePanel"), "personal knowledge");
 
 // Keep feedback with the account-scoped dialog while individual panels unmount.
-function useConnectionFeedback(save, values, requiredFields) {
+function useConnectionFeedback(save, values, requiredFields, remove, connected) {
 	const [error, setError] = useState("");
 	const [invalidAttempt, setInvalidAttempt] = useState(0);
 	const formRef = useRef(null);
@@ -28,6 +28,16 @@ function useConnectionFeedback(save, values, requiredFields) {
 		attempt.current++;
 		setError("");
 	};
+	useLayoutEffect(() => {
+		// A status refresh can also change which operation is available.
+		clearError();
+	}, [connected]);
+	const disconnect = async () => {
+		clearError();
+		const current = attempt.current;
+		const message = await remove();
+		if (current === attempt.current) setError(message || "");
+	};
 	const connect = async () => {
 		clearError();
 		if (Object.keys(missing).length) {
@@ -40,7 +50,7 @@ function useConnectionFeedback(save, values, requiredFields) {
 		// A correction while the request was pending supersedes its feedback.
 		if (current === attempt.current) setError(message || "");
 	};
-	return { error, clearError, connect, actionsRef, formRef, fieldErrors: invalidAttempt ? missing : {} };
+	return { error, clearError, connect, disconnect, actionsRef, formRef, fieldErrors: invalidAttempt ? missing : {} };
 }
 
 export default function SettingsDialog({
@@ -70,18 +80,26 @@ export default function SettingsDialog({
 		return () => window.removeEventListener("resize", syncOrientation);
 	}, [isOpen]);
 
-	const jiraFeedback = useConnectionFeedback(jiraSettings.saveJiraConnection, jiraSettings.jiraConnectionForm, {
-		baseUrl: "Enter your JIRA base URL.",
-		email: "Enter your JIRA email.",
-		apiToken: "Enter your JIRA API token.",
-	});
+	const jiraFeedback = useConnectionFeedback(
+		jiraSettings.saveJiraConnection,
+		jiraSettings.jiraConnectionForm,
+		{
+			baseUrl: "Enter your JIRA base URL.",
+			email: "Enter your JIRA email.",
+			apiToken: "Enter your JIRA API token.",
+		},
+		jiraSettings.deleteStoredJiraConnection,
+		jiraSettings.jiraConnected
+	);
 	const azureFeedback = useConnectionFeedback(
 		azureDevOpsSettings.saveAzureDevOpsConnection,
 		azureDevOpsSettings.azureDevOpsConnectionForm,
 		{
 			organizationUrl: "Enter your Azure DevOps organization or project URL.",
 			personalAccessToken: "Enter your Azure DevOps PAT.",
-		}
+		},
+		azureDevOpsSettings.deleteStoredAzureDevOpsConnection,
+		azureDevOpsSettings.azureDevOpsConnected
 	);
 	if (!isOpen) {
 		return null;

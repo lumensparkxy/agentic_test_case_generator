@@ -98,6 +98,10 @@
 	color: var(--text-muted);
 }
 
+.settings-integration-card .jira-connected-actions {
+	scroll-margin-block: 8px;
+}
+
 .jira-connected-actions,
 .jira-import-actions,
 .jira-sync-actions {
