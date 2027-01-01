@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Inspect the checkout or run the repository's offline checks on Python 3.14."""
+"""Inspect the checkout, run offline checks or verify the packaged backend on Python 3.14."""
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -45,6 +46,23 @@ def backend(run: Run, full: bool) -> None:
         run.command([python, "scripts/generate_frontend_api_types.py", "--check"])
 
 
+def image(run: Run) -> None:
+    # The Docker client needs its own context. Do not forward host settings into the container.
+    keys = ("PATH", "HOME", "DOCKER_CONFIG", "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "XDG_RUNTIME_DIR")
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    iidfile = run.home / "image.id"
+    platform = ["--platform", "linux/amd64"]
+    with run.step("Build backend image") as record:
+        run.command(["docker", "build", *platform, "--load", "--file", "backend/Dockerfile", "--iidfile", str(iidfile), "."], env=env)
+        image_id = iidfile.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+            raise RuntimeError("Docker did not return a valid image ID")
+        record["image_id"] = image_id
+    with run.step("Run packaged browser cases"):
+        command = ["docker", "run", "--rm", "--pull=never", *platform, "--network", "none", "--shm-size=1g"]
+        run.command([*command, image_id, "python", "backend/tests/packaged_runtime.py"], env=env)
+
+
 def frontend(run: Run, full: bool, workers: int) -> None:
     for script in ("check:e2e:p1", "lint", "format:check", "build"):
         with run.step(f"npm run {script}"):
@@ -73,7 +91,8 @@ def parse_args():
     commands = parser.add_subparsers(dest="action", required=True)
     for name, help_text in (("doctor", "Inspect local tools without installing anything"), ("plan", "Recommend checks for changed files")):
         commands.add_parser(name, help=help_text).add_argument("--base", default="origin/main")
-    ci = commands.add_parser("ci", help="Run one required CI profile")
+    commands.add_parser("image", help="Build the backend with Docker and run the packaged browser check without network access at runtime")
+    ci = commands.add_parser("ci", help="Run one host CI profile")
     ci.add_argument("area", choices=("backend", "frontend"))
     check = commands.add_parser("check", help="Run one offline browser spec with managed Vite")
     check.add_argument("--area", choices=["frontend"], required=True)
@@ -102,12 +121,16 @@ def main() -> int:
         return diagnostics.plan(ROOT, args.base)
     signal.signal(signal.SIGTERM, cancel)
     full = args.action == "full"
-    name = "full offline" if full else f"{args.action} {args.area}"
+    name = "full offline" if full else args.action
+    if args.action in ("ci", "check"):
+        name += f" {args.area}"
     with TemporaryDirectory(prefix="tcg-verify-") as home:
         run = Run(ROOT, name, Path(home))
         code = 1
         try:
-            if args.action == "check":
+            if args.action == "image":
+                image(run)
+            elif args.action == "check":
                 browser(run, args.profile, args.workers, spec=args.spec, port=args.base_url)
             else:
                 if full or args.area == "backend":

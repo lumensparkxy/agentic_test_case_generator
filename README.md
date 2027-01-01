@@ -348,9 +348,12 @@ root, inspect the checkout and run the checks relevant to your changes.
 .venv/bin/python scripts/verify.py ci frontend
 ```
 
-The two CI commands use the same profiles as GitHub Actions. They supply
-synthetic settings and manage their own Vite servers. No local API or
-`.env` is required.
+The two CI commands run the host checks with synthetic settings and managed
+Vite servers. No local API or `.env` is required. The backend job also runs
+`.venv/bin/python scripts/verify.py image` with Docker to exercise a generated
+case in the [packaged backend](docs/codebase/TESTING.md#packaged-browser-execution).
+The build downloads dependencies. The browser runs on loopback inside the
+container.
 
 The current backend suite is written with `unittest` and does not require `pytest`:
 

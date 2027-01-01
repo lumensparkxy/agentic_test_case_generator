@@ -185,12 +185,16 @@ def _recommend(root: Path, paths: set[str]) -> None:
     runner = ".venv/bin/python scripts/verify.py"
     checks = set()
     profiles = set()
+    image_inputs = {".dockerignore", "backend/Dockerfile", "backend/requirements.txt", "backend/tests/packaged_runtime.py"}
     for path in paths:
+        runtime = path.startswith(("backend/execution_runtime/", "backend/plain_english_test_framework/", "schemas/"))
+        if runtime or path in image_inputs or path.startswith("backend/app/services/execution_"):
+            checks.add(f"Packaged runtime · build and test the backend image via {runner} image")
         if path.startswith((".agents/skills/", "skills-lock.json", "scripts/check_repo_skills")):
             checks.add("Skills · check links and invocation policy, then run node scripts/check_repo_skills.mjs")
         elif path.startswith("docs/") or path.endswith(".md"):
             checks.add("Documentation · check local links and referenced commands.")
-        elif path.startswith(("backend/execution_runtime/", "backend/plain_english_test_framework/", "schemas/")):
+        elif runtime:
             checks.add(
                 "Execution · run affected compiler tests and npm run test:playwright -- --list in backend/execution_runtime. Verify changed synthetic scenarios."
             )
