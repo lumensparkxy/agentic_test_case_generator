@@ -131,6 +131,8 @@ async function setup(
 	const finishExtraction = (route, input) => {
 		const request = route.request();
 		extractions.push({ id: request.headers()["x-request-id"], body: input });
+		if (extractions.length === 1 && extractionInterruption === "rejected-feedback")
+			return route.fulfill({ status: 422, json: { detail: "The requested correction could not be applied." } });
 		if (extractions.length === 1 && extractionInterruption === "failed")
 			return route.fulfill({ status: 503, json: { detail: "Project persistence is unavailable." } });
 		pending = [preview];
@@ -291,7 +293,10 @@ for (const interruption of ["transport", "unconfirmed", "gateway"]) {
 test("a rejected extraction shows an error and keeps the file available to retry", { tag: "@p1" }, async ({ page }) => {
 	const state = await setup(page, { extractionInterruption: "failed" });
 	await startExtraction(page);
-	await expect(page.getByRole("alert").filter({ hasText: "Project persistence is unavailable" })).toBeVisible();
+	await expect(
+		page.locator("#requirement-import-setup").getByRole("alert").filter({ hasText: "Project persistence is unavailable" })
+	).toBeVisible();
+	await expect(page.locator(".feedback-section").getByRole("alert", { includeHidden: true })).toHaveCount(0);
 	expect(state.extractions).toHaveLength(1);
 	expect(state.applies).toHaveLength(0);
 	await page.getByRole("button", { name: "Parse Requirements", exact: true }).click();
@@ -311,6 +316,51 @@ test("an uncertain extraction keeps the request ID when the user retries the sam
 	expect(state.applies).toHaveLength(0);
 });
 
+test("rejected feedback stays beside the correction and retries without a file", async ({ page }) => {
+	const inputsWorkspace = process.env.E2E_PROJECT_WORKSPACES_V2 === "true";
+	const { extractions, applies } = await setup(page, { inputsWorkspace, extractionInterruption: "rejected-feedback" });
+	if (inputsWorkspace) await page.getByRole("button", { name: "Review scope", exact: true }).click();
+	await page.getByText("Human Feedback", { exact: true }).click();
+	const panel = page.locator(".feedback-section");
+	const editor = panel.getByRole("textbox", { name: "Requirement feedback" });
+	const submit = panel.getByRole("button", { name: /Implement Changes/i });
+	const feedback = "Clarify who approves REQ-001.";
+	const rejection = "The requested correction could not be applied.";
+	const importSetup = page.locator("#requirement-import-setup");
+	await editor.fill(feedback);
+	await submit.click();
+	const alert = panel.getByRole("alert").filter({ hasText: rejection });
+	await expect(alert).toBeFocused();
+	await expect(alert).toBeInViewport();
+	await expect(editor).toHaveAccessibleDescription(rejection);
+	await expect(page).toHaveURL(`/projects/${ID}/${inputsWorkspace ? "review" : "requirements"}`);
+	await expect(importSetup).toBeHidden();
+	await expect(importSetup.getByText(rejection)).toHaveCount(0);
+	await expect(editor).toHaveValue(feedback);
+	await expect(submit).toBeEnabled();
+	expect(extractions).toHaveLength(1);
+	expect(extractions[0].body).toContain(`name="feedback"\r\n\r\n${feedback}\r\n`);
+	expect(extractions[0].body).not.toContain('name="file"');
+
+	await submit.click();
+	const comparison = page.getByRole("heading", { name: "Compare incoming requirements" });
+	await expect(comparison).toBeVisible();
+	if (inputsWorkspace) await expect(page).toHaveURL(`/projects/${ID}/inputs`);
+	expect(extractions).toHaveLength(2);
+	expect(extractions[1].body).toBe(extractions[0].body);
+	expect(extractions[1].id).not.toBe(extractions[0].id);
+	await page.getByRole("button", { name: "Cancel import" }).click();
+	await page.getByRole("button", { name: "Import requirements", exact: true }).click();
+	await expect(importSetup).toBeVisible();
+	await expect(page.getByText(rejection, { exact: true })).toHaveCount(0);
+	await startExtraction(page);
+	await expect(comparison).toBeVisible();
+	expect(extractions).toHaveLength(3);
+	expect(extractions[2].body).toContain('name="file"; filename="new.md"');
+	expect(extractions[2].body).not.toContain('name="feedback"');
+	expect(applies).toEqual([]);
+});
+
 test("feedback and its retry exclude unsubmitted requirement sources", { tag: "@p1" }, async ({ page }) => {
 	const inputsWorkspace = process.env.E2E_PROJECT_WORKSPACES_V2 === "true";
 	const { extractions } = await setup(page, { inputsWorkspace, extractionInterruption: "repeated-transport" });
@@ -322,8 +372,10 @@ test("feedback and its retry exclude unsubmitted requirement sources", { tag: "@
 	const submitFeedback = async () => {
 		if (inputsWorkspace) await button("Review scope").click();
 		else await button("Hide import setup").click();
-		const editor = page.getByPlaceholder(/Enter your feedback here/i);
-		if (!(await editor.isVisible())) await page.getByText("Human Feedback", { exact: true }).click();
+		const disclosure = page.getByText("Human Feedback", { exact: true });
+		await expect(disclosure).toBeVisible();
+		const editor = page.getByRole("textbox", { name: "Requirement feedback" });
+		if (!(await editor.isVisible())) await disclosure.click();
 		await editor.fill(feedback);
 		await page.getByRole("button", { name: /Implement Changes/i }).click();
 	};
@@ -337,12 +389,18 @@ test("feedback and its retry exclude unsubmitted requirement sources", { tag: "@
 		await page.getByLabel("Requirements text", { exact: true }).fill(draft);
 	} else await page.getByLabel("Requirements file", { exact: true }).setInputFiles(upload);
 	await submitFeedback();
-	if (!inputsWorkspace) await button("Import requirements").click();
-	await expect(page.getByRole("alert").filter({ hasText: "The requirements preview could not be confirmed" })).toBeVisible();
+	await expect(
+		page.locator(".feedback-section").getByRole("alert").filter({ hasText: "The requirements preview could not be confirmed" })
+	).toBeVisible();
 	expect(extractions).toHaveLength(2);
 
 	// Retry from an empty source selection after dropping the file or switching away from the paste.
-	if (!inputsWorkspace) await paste.check();
+	if (inputsWorkspace) {
+		await page.getByRole("navigation", { name: "Project workspaces" }).getByRole("link", { name: "Inputs", exact: true }).click();
+	} else {
+		await button("Import requirements").click();
+		await paste.check();
+	}
 	await page.getByRole("radio", { name: "File upload", exact: true }).check();
 	await expect(button("Parse Requirements")).toBeDisabled();
 	await submitFeedback();
