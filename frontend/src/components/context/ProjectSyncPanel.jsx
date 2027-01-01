@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { API_CONTRACT_ENDPOINTS } from "../../api/generated/api-contracts";
 import RouteLink from "../../app/RouteLink";
 import { buildSavedCasePath } from "../../app/savedCaseLinks";
@@ -6,7 +6,7 @@ import useReviewDraft from "../../hooks/useReviewDraft";
 import { createRequestId } from "../../services/apiClient";
 import { hasApprovedGenerationScope } from "../../utils/requirementScope";
 import { Button, Checkbox, Select, Textarea } from "../ui/controls";
-import { Disclosure, Surface } from "../ui/surfaces";
+import { Alert, Disclosure, Surface } from "../ui/surfaces";
 
 const words = (value) => value?.replaceAll("_", " ");
 const SYNC_RECOVERY =
@@ -512,12 +512,20 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 	const [questionRequirement, setQuestionRequirement] = useState("");
 	const [selectedId, setSelectedId] = useState("");
 	const [drafts, setDrafts] = useState({});
+	const [dispositionError, setDispositionError] = useState("");
+	const dispositionErrorId = useId();
 	const [replace, setReplace] = useState(false);
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
 	const attempt = useRef(null);
 	const queueRef = useRef(null);
 	const dispositionRef = useRef(null);
+	const showDispositionError = useCallback((node) => {
+		if (!node) return;
+		node.closest("details").open = true;
+		node.focus({ preventScroll: true });
+		node.scrollIntoView({ block: "center", behavior: "instant" });
+	}, []);
 	const reasonRef = useRef(null);
 	const answerRef = useRef(null);
 	const { decision = "", corrections = {}, dispositionReason = "", resolution = "" } = drafts[selectedId] || {};
@@ -535,6 +543,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 	const selectFinding = (id, action) => {
 		if (selectedId !== id) {
 			setSelectedId(id);
+			setDispositionError("");
 			setReplace(false);
 			setError("");
 		}
@@ -573,6 +582,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 		if (busy) return;
 		setBusy(true);
 		setError("");
+		if (payload.action) setDispositionError("");
 		try {
 			await read(request, path, payload);
 			await onUpdated?.();
@@ -587,7 +597,8 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 			}
 			window.requestAnimationFrame(() => queueRef.current?.focus());
 		} catch (e) {
-			setError(e.message);
+			if (payload.action) setDispositionError(e.message);
+			else setError(e.message);
 		} finally {
 			setBusy(false);
 		}
@@ -776,11 +787,17 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 									ref={reasonRef}
 									disabled={busy}
 									aria-required="true"
+									aria-describedby={dispositionError ? dispositionErrorId : undefined}
 									value={dispositionReason}
 									onChange={(e) => editDraft({ dispositionReason: e.target.value })}
 									maxLength={1000}
 								/>
 							</label>
+							{dispositionError && (
+								<Alert id={dispositionErrorId} role="alert" tone="danger" tabIndex={-1} ref={showDispositionError}>
+									{dispositionError}
+								</Alert>
+							)}
 							<div className="button-row">
 								{["defer", "exclude"].map((action) => (
 									<Button
