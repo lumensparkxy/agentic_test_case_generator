@@ -206,10 +206,9 @@ export default function ScenarioReviewTable({
 						Clear filters
 					</Button>
 				) : null}
-				<p role="status" className="scenario-review-count">
-					{dirty && "Saved · "}
-					{approved} of {total} approved · Showing {rows.length} scenarios
-					{dirty ? ` · ${draftCount} unsaved ${draftCount === 1 ? "review" : "reviews"}` : ""}
+				<p role="status" aria-atomic="true" className="scenario-review-count">
+					{dirty && `${draftCount} unsaved ${draftCount === 1 ? "review" : "reviews"} · `}
+					{approved} of {total} approved{dirty && " at last save"} · Showing {rows.length} scenarios
 				</p>
 				{dirty ? (
 					<>

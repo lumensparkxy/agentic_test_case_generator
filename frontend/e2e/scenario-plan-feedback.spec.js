@@ -127,8 +127,8 @@ test("conflicting edits require an explicit choice for each row before saving", 
 	await other.reload();
 	const save = button(other, "Save reviews");
 	await expect(save).toBeDisabled();
-	const counts = other.getByRole("status").filter({ hasText: "2 of 4 approved" });
-	await expect(counts).toContainText(/Saved.*2 unsaved reviews/);
+	const counts = other.getByRole("status").filter({ hasText: "of 4 approved" });
+	await expect(counts).toHaveText("2 unsaved reviews · 2 of 4 approved at last save · Showing 4 scenarios");
 	for (const id of [scenarioId, secondId]) {
 		const group = comparison(other, id);
 		await expect(group).toContainText(/Saved.*Approved/);
@@ -136,18 +136,26 @@ test("conflicting edits require an explicit choice for each row before saving", 
 		await expect(button(group, `Reapply edit for ${id}`)).toHaveCount(0);
 		await expect(unsaved(other, id)).toBeVisible();
 	}
+	const search = other.getByRole("searchbox", { name: "Search use cases" });
+	await search.fill("REQ-202");
+	await expect(status(other)).toHaveCount(0);
+	await expect(counts).toHaveText("2 unsaved reviews · 2 of 4 approved at last save · Showing 2 scenarios");
 	await button(comparison(other, secondId), `Discard edit for ${secondId}`).click();
+	await expect(counts).toHaveText("1 unsaved review · 2 of 4 approved at last save · Showing 2 scenarios");
+	await search.clear();
 	await expect(unsaved(other, secondId)).toHaveCount(0);
 	await expect(status(other, secondId)).toHaveValue("approved");
 	await expect(status(other)).toHaveValue("request_changes");
-	await expect(counts).toContainText("1 unsaved review");
+	await expect(counts).toHaveText("1 unsaved review · 2 of 4 approved at last save · Showing 4 scenarios");
 	await expect(save).toBeDisabled();
 	await button(comparison(other, scenarioId), `Keep my edit for ${scenarioId}`).click();
 	await expect(unsaved(other, scenarioId)).toBeVisible();
+	await expect(counts).toHaveText("1 unsaved review · 2 of 4 approved at last save · Showing 4 scenarios");
 	await expect(save).toBeEnabled();
 	expect(second.requests.review).toHaveLength(0);
 	await save.click();
 	await expect(other.getByRole("status", { name: "Review outcome" })).toHaveText("Scenario reviews saved.");
+	await expect(counts).toHaveText("1 of 4 approved · Showing 4 scenarios");
 	expect(second.requests.review).toHaveLength(1);
 	expect(second.requests.review[0].payload).toMatchObject({
 		base_project_revision: first.getProject().current_revision,
