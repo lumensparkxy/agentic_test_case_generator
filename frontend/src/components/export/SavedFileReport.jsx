@@ -125,8 +125,9 @@ export default function SavedFileReport({ accountId, projectId, currentProjectRe
 	const [result, setResult] = useState(null);
 	const [attempt, setAttempt] = useState(0);
 	useLayoutEffect(() => {
+		// Move focus as Retry disappears. A later response must respect subsequent navigation.
 		headingRef.current?.focus();
-	}, []);
+	}, [attempt]);
 	const fetchReport = useEffectEvent((signal) => readExactSavedFileReport({ projectId, reportId, request, signal }));
 	useEffect(() => {
 		if (!reportId) return;
@@ -144,8 +145,10 @@ export default function SavedFileReport({ accountId, projectId, currentProjectRe
 	}, [projectId, reportId, attempt]);
 
 	const report = result?.report;
+	const unavailable = !reportId || result?.unavailable;
 	const reportCase = location.state?.reportCase;
 	const returnCaseId =
+		attempt === 0 &&
 		accountId &&
 		reportCase?.accountId === accountId &&
 		reportCase.projectId === projectId &&
@@ -171,9 +174,12 @@ export default function SavedFileReport({ accountId, projectId, currentProjectRe
 					Open current export
 				</RouteLink>
 			</header>
-			{!reportId || result?.unavailable ? (
-				<p role="status">This saved file report is unavailable.</p>
-			) : result?.retryable ? (
+			<p role="status" className={report || result?.retryable ? "sr-only" : undefined}>
+				{unavailable && "This saved file report is unavailable."}
+				{!unavailable && !result && "Loading saved file report…"}
+				{report && attempt > 0 && "Saved file report loaded."}
+			</p>
+			{result?.retryable && (
 				<div role="alert">
 					<p>Couldn’t load this saved file report.</p>
 					<Button
@@ -186,9 +192,8 @@ export default function SavedFileReport({ accountId, projectId, currentProjectRe
 						Retry saved report
 					</Button>
 				</div>
-			) : !report ? (
-				<p role="status">Loading saved file report…</p>
-			) : (
+			)}
+			{report && (
 				<>
 					<p className="panel-description">The source revision produced this file. Publishing the report advanced the project revision.</p>
 					<div className="saved-file-report-status">
