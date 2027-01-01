@@ -187,10 +187,9 @@ function ArtifactSummary({ project, snapshot, stageState, scenarioTotal, groupTo
 	);
 }
 
-function ApprovalCoverage({ snapshot, machineIssues }) {
-	const { review, coverage_plan: groups, coverage_metrics: metrics } = snapshot.payload || {};
+function approvalIssues(snapshot, machineIssues) {
+	const { review, coverage_plan: groups } = snapshot.payload || {};
 	const semantic = review?.semantic_assessment;
-	const structural = review?.structural_checks || review;
 	const plan = normalizeList(groups);
 	const issues = new Set(machineIssues);
 	for (const finding of normalizeList(semantic?.requirement_findings)) {
@@ -204,8 +203,13 @@ function ApprovalCoverage({ snapshot, machineIssues }) {
 			issues.add(`${item.requirement_id} · ${item.scenario_id} · ${warning}`);
 		}
 	}
-	if (!issues.size) return null;
+	return [...issues];
+}
 
+function ApprovalCoverage({ snapshot, issues }) {
+	const { review, coverage_plan: groups, coverage_metrics: metrics } = snapshot.payload || {};
+	const structural = review?.structural_checks || review;
+	const plan = normalizeList(groups);
 	const [first, ...remaining] = issues;
 	const ratio = metrics?.use_case_plan_coverage_ratio;
 	// Legacy findings identify requirements in prose. Match complete IDs, so REQ-2 never picks up REQ-202.
@@ -214,7 +218,7 @@ function ApprovalCoverage({ snapshot, machineIssues }) {
 	return (
 		<section className="use-case-review-alert warning approval-coverage" aria-label="Coverage needs review">
 			<strong>Coverage needs review</strong>
-			<p>{first}</p>
+			<p id="approval-coverage-concern">{first}</p>
 			<Disclosure>
 				<summary tabIndex={0}>Inspect coverage{remaining.length > 0 && ` (${remaining.length} more)`}</summary>
 				{remaining.map((issue) => (
@@ -273,6 +277,8 @@ function ReviewDecisionPanel({
 	const commentDisabled = formDisabled || !review.decision || review.isCommitted;
 	const generateTests = generateOnApproval && review.decision === "approve";
 	const decisionBlocked = approvalRecovery && !generateTests;
+	const showApproval = dialogOpen && review.decision === "approve" && snapshotMatches && !approvalBlocked && !review.isCommitted;
+	const issues = showApproval ? approvalIssues(snapshot, machineIssues) : [];
 	const focusDecisionPanel = () => window.requestAnimationFrame(() => formRef.current?.focus());
 	const handleReload = async () => {
 		await review.reloadLatest();
@@ -344,8 +350,18 @@ function ReviewDecisionPanel({
 						onClose={closeDecision}
 						className="use-case-review-dialog"
 						aria-labelledby="use-case-review-dialog-title"
-						aria-describedby="use-case-review-scope"
+						aria-describedby={issues.length ? "use-case-review-scope approval-coverage-concern" : "use-case-review-scope"}
 					>
+						{showApproval && (
+							<div className="approval-reminder" aria-hidden="true">
+								<strong>Approve all {scenarioTotal} scenarios, including hidden results</strong>
+								{issues.length > 0 && (
+									<p>
+										Coverage ({issues.length}) · {issues[0]}
+									</p>
+								)}
+							</div>
+						)}
 						<form
 							ref={formRef}
 							className="use-case-decision-panel"
@@ -414,9 +430,7 @@ function ReviewDecisionPanel({
 								</div>
 							) : null}
 
-							{review.decision === "approve" && snapshotMatches && !approvalBlocked && !review.isCommitted && (
-								<ApprovalCoverage snapshot={snapshot} machineIssues={machineIssues} />
-							)}
+							{issues.length > 0 && <ApprovalCoverage snapshot={snapshot} issues={issues} />}
 							<fieldset className="use-case-decision-options" disabled={formDisabled}>
 								<legend>Choose a decision</legend>
 								<label className={review.decision === "approve" ? "selected" : ""}>

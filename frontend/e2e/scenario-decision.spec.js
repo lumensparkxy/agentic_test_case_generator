@@ -12,6 +12,71 @@ import { TEST_USER_ID } from "./support/workspace.js";
 const section = process.env.E2E_PROJECT_WORKSPACES_V2 === "true" ? "review/scenarios" : "use-cases";
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
+for (const [width, height] of [
+	[568, 320],
+	[320, 568],
+	[1440, 900],
+]) {
+	test(`filtered approval keeps scope and coverage in view at ${width}x${height}`, async ({ page }, testInfo) => {
+		await page.setViewportSize({ width, height });
+		const api = await installUseCaseReviewApi(page);
+		await seedAuthenticatedSession(page);
+		await page.goto(`/projects/${USE_CASE_PROJECT_ID}/${section}`);
+		const search = page.getByRole("searchbox", { name: "Search use cases" });
+		await search.fill("REQ-101");
+		await expect(page.getByRole("button", { name: /^Review REQ-101-SCN-/ })).toHaveCount(2);
+		await expect(page.getByRole("button", { name: /^Review REQ-202-SCN-/ })).toHaveCount(0);
+
+		const open = button(page.getByRole("region", { name: "Use Cases review actions" }), "Approve all");
+		const dialog = page.getByRole("dialog");
+		const comment = dialog.getByRole("textbox", { name: /^Review comment/ });
+		const approve = button(dialog, "Approve Use Cases");
+		const coverage = dialog.getByRole("region", { name: "Coverage needs review" });
+		const reminder = dialog.locator(".approval-reminder");
+		const concern = "REQ-202 needs an explicit converted-currency scenario.";
+		const compact = width <= 640 || height <= 760;
+		const scope = compact ? reminder.locator("strong") : dialog.locator("#use-case-review-scope");
+		const risk = compact ? reminder.locator("p") : coverage.getByText(concern, { exact: true });
+		const draft = "Check whether the threshold applies before conversion.";
+		const checkVisible = async (stage) => {
+			if (compact) await page.screenshot({ path: testInfo.outputPath(`approval-${width}-${stage}.png`) });
+			await expect(scope).toContainText("all 4 scenarios");
+			await expect(risk).toContainText(concern);
+			for (const item of [scope, risk]) {
+				await expect(item).toBeVisible();
+				await expect(item).toBeInViewport({ ratio: 0.99 });
+				expect(await item.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+			}
+		};
+		for (const state of ["empty", "restored"]) {
+			await open.click();
+			await expect(comment).toBeFocused();
+			await expect(comment).toHaveValue(state === "empty" ? "" : draft);
+			if (state === "restored") await expect(comment).toHaveAccessibleDescription(/restored.*approval/i);
+			await checkVisible(`${state}-open`);
+			await page.keyboard.press("Tab");
+			await page.keyboard.press("Tab");
+			await expect(approve).toBeFocused();
+			await expect(approve).toBeInViewport({ ratio: 0.99 });
+			await checkVisible(`${state}-approve`);
+			if (state === "empty") {
+				await comment.fill(draft);
+			} else {
+				for (let step = 0; step < 4; step++) await page.keyboard.press("Shift+Tab");
+				const inspect = coverage.getByText("Inspect coverage", { exact: true });
+				await expect(inspect).toBeFocused();
+				await page.keyboard.press("Enter");
+				await expect(coverage.getByText("High-value purchases require approval from a checkout supervisor.")).toBeVisible();
+				await expect(comment).toHaveValue(draft);
+			}
+			await page.keyboard.press("Escape");
+			await expect(open).toBeFocused();
+			await expect(search).toHaveValue("REQ-101");
+		}
+		expect(api.requests.review).toHaveLength(0);
+	});
+}
+
 test("approval exposes a filtered-out coverage gap and keeps the decision intact through keyboard inspection", async ({ page }) => {
 	const api = await installUseCaseReviewApi(page);
 	await seedAuthenticatedSession(page);

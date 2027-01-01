@@ -1056,6 +1056,40 @@ select {
 	border: 0;
 	background: var(--card-bg);
 }
+.approval-reminder {
+	display: none;
+}
+@media (max-width: 640px), (max-height: 760px) {
+	.use-case-review-dialog {
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
+	.approval-reminder {
+		display: grid;
+		flex: none;
+		gap: 4px;
+		padding: 10px 14px;
+		font-size: 0.875rem;
+		line-height: 1.35;
+		border-bottom: 1px solid var(--border-color);
+	}
+	.approval-reminder:has(p) {
+		background: var(--warning-tonal);
+	}
+	.approval-reminder p {
+		margin: 0;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+	}
+	.use-case-review-dialog .use-case-decision-panel {
+		overflow-y: auto;
+		border-radius: 0;
+	}
+}
 @media (max-width: 600px) {
 	.use-case-review-bar {
 		padding: 12px;
