@@ -6456,6 +6456,7 @@ export default function App() {
 											<RequirementImportReview
 												key={`${imports.preview.import_id}:${imports.preview.base_project_revision}`}
 												preview={imports.preview}
+												initialDraft={imports.initialDraft}
 												identity={PROJECT_WORKSPACES_V2 ? currentUser?.sub : ""}
 												revision={currentProjectRevision}
 												busy={imports.busy}

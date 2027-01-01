@@ -40,6 +40,7 @@ async function setup(
 	page,
 	{
 		candidates = incoming,
+		recomparedCandidates,
 		revision = 7,
 		currentRequirements,
 		failedApply = false,
@@ -169,11 +170,19 @@ async function setup(
 		}
 		await page.route(`**/integrations/${connector}/import`, (route) => finishExtraction(route, route.request().postDataJSON()));
 	}
-	await page.route(`**/projects/${ID}/requirement-imports/import-1`, (route) => {
+	const finalPreview = recomparedCandidates ? { ...preview, import_id: "import-2", candidates: recomparedCandidates } : preview;
+	if (recomparedCandidates) {
+		await page.route(`**/projects/${ID}/requirement-imports/import-1/compare`, (route) => {
+			pending = [finalPreview];
+			return route.fulfill({ json: finalPreview });
+		});
+	}
+	await page.route(`**/projects/${ID}/requirement-imports/${finalPreview.import_id}`, (route) => {
+		expect(route.request().method()).toBe("DELETE");
 		pending = [];
 		return route.fulfill({ status: 204 });
 	});
-	await page.route(`**/projects/${ID}/requirement-imports/import-1/apply`, (route) => {
+	await page.route(`**/projects/${ID}/requirement-imports/${finalPreview.import_id}/apply`, (route) => {
 		const payload = route.request().postDataJSON();
 		applies.push(payload);
 		if (failedApply && applies.length === 1)
@@ -183,7 +192,7 @@ async function setup(
 		let number = 9;
 		const counts = { added: 0, updated: 0, retired: 0 };
 		for (const choice of payload.decisions) {
-			const c = candidates.find((item) => item.candidate_id === choice.candidate_id);
+			const c = finalPreview.candidates.find((item) => item.candidate_id === choice.candidate_id);
 			if (choice.action === "add") {
 				rows.push({
 					...c.requirement,
@@ -655,6 +664,74 @@ test("renewed comparison refreshes the baseline revision after a conflict", asyn
 	await expect(page.getByRole("button", { name: "Apply reviewed changes" })).toBeEnabled();
 	await expect(page.getByText("Project changed after this comparison. Compare again before applying.", { exact: true })).toHaveCount(0);
 });
+
+async function compareAfterSkip(page, recomparedCandidates) {
+	const inputsWorkspace = process.env.E2E_PROJECT_WORKSPACES_V2 === "true";
+	const state = await setup(page, { inputsWorkspace, recomparedCandidates });
+	await stage(page);
+	await openIncoming(page, incoming[1].requirement.text);
+	await page.getByLabel("Decision for incoming-2", { exact: true }).selectOption("skip");
+	const compare = page.getByRole("button", { name: "Compare again" });
+	await compare.click();
+	await expect(compare).toBeEnabled();
+	return state;
+}
+
+test("Compare again preserves a skip across reordered candidates with new IDs", async ({ page }) => {
+	const state = await compareAfterSkip(page, [
+		{ ...incoming[1], candidate_id: "revised-1" },
+		{ ...incoming[0], candidate_id: "revised-2" },
+	]);
+	await openIncoming(page, incoming[1].requirement.text);
+	await expect(page.getByLabel("Decision for revised-1", { exact: true })).toHaveValue("skip");
+	await page.getByRole("button", { name: "Apply reviewed changes" }).click();
+	await expect(page.getByRole("heading", { name: "Compare incoming requirements" })).toBeHidden();
+	expect(state.applies).toEqual([
+		{
+			base_project_revision: 7,
+			decisions: [
+				{ candidate_id: "revised-1", action: "skip", target_requirement_uid: null },
+				{ candidate_id: "revised-2", action: "add", target_requirement_uid: null },
+			],
+			update_scope: [],
+			confirm_retirements: false,
+			idempotency_key: expect.any(String),
+		},
+	]);
+	expect(state.getProject().current_snapshots.requirements.payload.requirements.map((row) => row.text)).toEqual([
+		...originals.map((row) => row.text),
+		incoming[0].requirement.text,
+	]);
+});
+
+for (const [kind, replacements] of [
+	["changed", [{ ...incoming[1], requirement: { ...incoming[1].requirement, text: "The reader displays alphabetical navigation." } }]],
+	["ambiguous", [incoming[1], incoming[1]]],
+]) {
+	test(`Compare again requires new decisions for ${kind} matches and allows cancellation`, async ({ page }) => {
+		const uncertain = replacements.map((candidate, i) => ({ ...candidate, candidate_id: `uncertain-${i}` }));
+		const state = await compareAfterSkip(page, [incoming[0], ...uncertain]);
+		const apply = page.getByRole("button", { name: "Apply reviewed changes" });
+		await expect(apply).toBeDisabled();
+		await page.getByLabel("Filter import changes").selectOption("needs_decision");
+		const rows = page.locator(".import-candidate-row");
+		await expect(rows).toHaveCount(uncertain.length);
+		for (const [index, candidate] of uncertain.entries()) {
+			await rows.first().getByRole("button").click();
+			const decision = page.getByLabel(`Decision for ${candidate.candidate_id}`, { exact: true });
+			await expect(decision).toHaveValue("");
+			await expect(apply).toBeDisabled();
+			if (index === 0) await decision.selectOption("skip");
+		}
+		if (uncertain.length === 1) await expect(apply).toBeEnabled();
+		else await expect(apply).toBeDisabled();
+		await page.getByRole("button", { name: "Cancel import" }).click();
+		await expect(page.getByRole("heading", { name: "Compare incoming requirements" })).toBeHidden();
+		await expect(page.getByRole("button", { name: /^Review import:/ })).toHaveCount(0);
+		expect(state.applies).toEqual([]);
+		expect(state.getProject().current_snapshots.requirements.payload.requirements).toEqual(originals);
+	});
+}
 
 test(
 	"a dropped Compare again response replays the sole pending successor without changing approved scope",
