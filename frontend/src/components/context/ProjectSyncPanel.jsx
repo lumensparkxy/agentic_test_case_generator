@@ -510,11 +510,8 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 	const [findings, setFindings] = useState([]);
 	const [question, setQuestion] = useState("");
 	const [questionRequirement, setQuestionRequirement] = useState("");
-	const [dispositionReason, setDispositionReason] = useState("");
 	const [selectedId, setSelectedId] = useState("");
-	const [decision, setDecision] = useState("");
-	const [corrections, setCorrections] = useState({});
-	const [resolution, setResolution] = useState("");
+	const [drafts, setDrafts] = useState({});
 	const [replace, setReplace] = useState(false);
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -523,14 +520,22 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 	const dispositionRef = useRef(null);
 	const reasonRef = useRef(null);
 	const answerRef = useRef(null);
+	const { decision = "", corrections = {}, dispositionReason = "", resolution = "" } = drafts[selectedId] || {};
+	const editDraft = (fields) => setDrafts((current) => ({ ...current, [selectedId]: { ...current[selectedId], ...fields } }));
+	const clearAccepted = () => {
+		setDrafts((current) => {
+			const next = { ...current };
+			delete next[selectedId];
+			return next;
+		});
+		setSelectedId("");
+		setReplace(false);
+		attempt.current = null;
+	};
 	const selectFinding = (id, action) => {
 		if (selectedId !== id) {
 			setSelectedId(id);
-			setDecision("");
-			setDispositionReason("");
-			setCorrections({});
 			setReplace(false);
-			setResolution("");
 			setError("");
 		}
 		window.requestAnimationFrame(() => {
@@ -572,9 +577,14 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 			await read(request, path, payload);
 			await onUpdated?.();
 			await load();
-			setQuestion("");
-			setDispositionReason("");
-			setSelectedId("");
+			if (payload.action) {
+				editDraft({ dispositionReason: "" });
+				setSelectedId("");
+				setReplace(false);
+			} else {
+				setQuestion("");
+				setQuestionRequirement("");
+			}
 			window.requestAnimationFrame(() => queueRef.current?.focus());
 		} catch (e) {
 			setError(e.message);
@@ -648,7 +658,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 					<summary>Ask about a missing business rule</summary>
 					<label>
 						Requirement needing clarification
-						<Select value={questionRequirement} onChange={(e) => setQuestionRequirement(e.target.value)}>
+						<Select disabled={busy} value={questionRequirement} onChange={(e) => setQuestionRequirement(e.target.value)}>
 							<option value="">Choose a requirement</option>
 							{sourceRequirements.map((r) => (
 								<option key={r.id} value={r.id}>
@@ -659,7 +669,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 					</label>
 					<label>
 						What needs clarification?
-						<Textarea value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={1000} />
+						<Textarea disabled={busy} value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={1000} />
 					</label>
 					<Button
 						disabled={busy || !question.trim() || !questionRequirement}
@@ -723,9 +733,8 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 						try {
 							await read(request, `/projects/${project.project_id}/changes/accept`, payload, attempt.current.id);
 							if (alive.current) {
-								setSelectedId("");
+								clearAccepted();
 								await onUpdated?.();
-								attempt.current = null;
 							}
 						} catch (e) {
 							if (SYNC_RECOVERY && alive.current) {
@@ -740,8 +749,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 											item.change_id === latest.project_sync?.id
 									);
 									if (alive.current && accepted) {
-										setSelectedId("");
-										attempt.current = null;
+										clearAccepted();
 										return;
 									}
 								} catch {
@@ -766,9 +774,10 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 								Reason for the scope decision
 								<Textarea
 									ref={reasonRef}
+									disabled={busy}
 									aria-required="true"
 									value={dispositionReason}
-									onChange={(e) => setDispositionReason(e.target.value)}
+									onChange={(e) => editDraft({ dispositionReason: e.target.value })}
 									maxLength={1000}
 								/>
 							</label>
@@ -795,7 +804,14 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 					<blockquote>{selected.expected_behavior}</blockquote>
 					<label>
 						Accepted business decision
-						<Textarea ref={answerRef} required maxLength={1000} value={decision} onChange={(event) => setDecision(event.target.value)} />
+						<Textarea
+							ref={answerRef}
+							disabled={busy}
+							required
+							maxLength={1000}
+							value={decision}
+							onChange={(event) => editDraft({ decision: event.target.value })}
+						/>
 					</label>
 					{requirements.map((requirement) => (
 						<label key={requirement.id}>
@@ -803,13 +819,14 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 							<Textarea
 								required
 								value={corrections[requirement.id] ?? requirement.text}
-								onChange={(event) => setCorrections((old) => ({ ...old, [requirement.id]: event.target.value }))}
+								disabled={busy}
+								onChange={(event) => editDraft({ corrections: { ...corrections, [requirement.id]: event.target.value } })}
 							/>
 						</label>
 					))}
 					{!requirements.length && <p>Link this finding to requirements or test cases in Quality feedback first.</p>}
 					{overlaps.length > 0 && (
-						<fieldset>
+						<fieldset disabled={busy}>
 							<legend>Resolve overlapping decisions</legend>
 							{overlaps.map((item) => (
 								<blockquote key={item.id}>{item.text}</blockquote>
@@ -820,7 +837,7 @@ export default function ProjectSyncPanel({ project, request, onUpdated }) {
 							</label>
 							<label>
 								Why this resolves the conflict
-								<Textarea required value={resolution} onChange={(event) => setResolution(event.target.value)} />
+								<Textarea required value={resolution} onChange={(event) => editDraft({ resolution: event.target.value })} />
 							</label>
 						</fieldset>
 					)}

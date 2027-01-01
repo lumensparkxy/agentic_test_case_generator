@@ -237,7 +237,7 @@ export default function ContextInputsPanel({
 				<ProjectSyncStatus key={`sync-status-${projectId}`} project={project} request={request} onUpdated={onProjectUpdated} />
 			)}
 			{!executionFindingsLink && !contextDraft && projectId && project && request && (
-				<ProjectSyncPanel key={`sync-${projectId}`} project={project} request={request} onUpdated={onProjectUpdated} />
+				<ProjectSyncPanel key={JSON.stringify([identity, projectId])} project={project} request={request} onUpdated={onProjectUpdated} />
 			)}
 			{!embedded && projectId && request && (
 				<QualityFeedbackPanel
