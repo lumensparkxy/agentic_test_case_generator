@@ -49,6 +49,10 @@
 	margin: 0;
 }
 
+.saved-file-report-facts + .saved-file-report-facts {
+	margin-block-start: 0.75rem;
+}
+
 .saved-file-report-evidence {
 	border-block-start: 1px solid var(--border-color);
 	margin-block-start: 1rem;

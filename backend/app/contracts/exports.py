@@ -103,6 +103,7 @@ class SavedFileReportCaseVersion(BaseModel):
 
 
 class SavedFileReportEvidence(BaseModel):
+    source_project_revision: int | None = Field(default=None, strict=True, ge=0)
     source_snapshot_ids: dict[str, str]
     suite_snapshot_id: str | None
     exported_at: datetime

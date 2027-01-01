@@ -519,6 +519,12 @@ revision used to produce the file, before report publication advances the
 project revision. `X-Export-Report-ID` identifies the exact saved report.
 Retries return the original classification, source revision and report ID.
 
+For `GET /projects/{project_id}/reports/{report_id}`, `project_revision` records
+publication of that report. The optional `evidence.source_project_revision`
+comes from the verified export audit. The project’s `current_revision` can
+advance independently. The saved report view labels all three and shows
+“Not recorded” when the source revision is unavailable.
+
 Next-version execution flow:
 
 ```text

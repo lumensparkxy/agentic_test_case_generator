@@ -154,6 +154,8 @@ def _report_evidence(snapshots, report, header):
     recorded = _map(payload.get("evidence"))
     if (
         audit.project_id != header.project_id
+        or audit.project_revision is None
+        or audit.project_revision < 0
         or audit.project_revision != header.project_revision - 1
         or audit.snapshot_id != report.get("source_snapshot_id")
         or audit.snapshot_id != sources.get("test_cases")
@@ -199,6 +201,7 @@ def _report_evidence(snapshots, report, header):
     if any(not isinstance(item, str) or not item for item in requirements) or (requirements and "requirements" not in sources):
         return None
     return SavedFileReportEvidence(
+        source_project_revision=audit.project_revision,
         source_snapshot_ids=sources,
         suite_snapshot_id=audit.snapshot_id,
         exported_at=audit.exported_at,

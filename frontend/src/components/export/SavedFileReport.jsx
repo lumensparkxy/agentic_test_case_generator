@@ -11,6 +11,7 @@ import "./SavedFileReport.css";
 const FILE_FORMAT_LABELS = { csv: "CSV", excel: "Excel", json: "JSON" };
 const SOURCE_LABELS = { context: "Context", requirements: "Requirements", use_cases: "Scenarios", test_cases: "Test suite" };
 const reportDateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+const revision = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : "Not recorded");
 
 function RecordedTime({ value }) {
 	const date = new Date(value || "");
@@ -119,7 +120,7 @@ function SavedExportEvidence({ evidence, projectId, returnCaseId, openCase }) {
 	);
 }
 
-export default function SavedFileReport({ accountId, projectId, reportId, location, request, navigate }) {
+export default function SavedFileReport({ accountId, projectId, currentProjectRevision, reportId, location, request, navigate }) {
 	const headingRef = useRef(null);
 	const [result, setResult] = useState(null);
 	const [attempt, setAttempt] = useState(0);
@@ -189,7 +190,7 @@ export default function SavedFileReport({ accountId, projectId, reportId, locati
 				<p role="status">Loading saved file report…</p>
 			) : (
 				<>
-					<p className="panel-description">Evidence recorded when this file was exported.</p>
+					<p className="panel-description">The source revision produced this file. Publishing the report advanced the project revision.</p>
 					<div className="saved-file-report-status">
 						<Badge tone={report.delivery_kind === "draft" ? "warning" : "neutral"}>{formatWorkspaceStatus(report.delivery_kind)}</Badge>
 						<Badge tone="neutral">{report.historical ? "Historical" : "Current"}</Badge>
@@ -197,10 +198,16 @@ export default function SavedFileReport({ accountId, projectId, reportId, locati
 					</div>
 					<ReportFacts
 						rows={[
+							["Source project revision", revision(report.evidence?.source_project_revision)],
+							["Report publication revision", revision(report.project_revision)],
+							["Current project revision", revision(currentProjectRevision)],
+						]}
+					/>
+					<ReportFacts
+						rows={[
 							["Report ID", <code>{report.report_id}</code>],
 							["Format", FILE_FORMAT_LABELS[report.format]],
 							["Created", <RecordedTime value={report.created_at} />],
-							["Project revision", report.project_revision],
 							[
 								"Legacy approval",
 								report.legacy_approved === true ? "Approved" : report.legacy_approved === false ? "Unapproved" : "Unavailable",
