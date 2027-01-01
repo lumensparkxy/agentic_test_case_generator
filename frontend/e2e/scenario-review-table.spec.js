@@ -9,6 +9,7 @@ import {
 } from "./support/use-case-review.js";
 const scenarioId = "REQ-101-SCN-01";
 const status = (page) => page.getByRole("combobox", { name: `Review status for ${scenarioId}`, exact: true });
+const counts = (page) => page.getByRole("status").filter({ hasText: "of 4 approved" });
 async function open(page, options = {}) {
 	const api = await installUseCaseReviewApi(page, options);
 	await seedAuthenticatedSession(page);
@@ -60,8 +61,10 @@ test("retains drafts and retries the identical failed save", async ({ page }) =>
 	await page.getByRole("button", { name: "Save reviews", exact: true }).click();
 	await expect(page.getByRole("alert")).toContainText("unavailable");
 	await expect(status(page)).toHaveValue("request_changes");
+	await expect(counts(page)).toHaveText("1 unsaved review · 0 of 4 approved at last save · Showing 4 scenarios");
 	await page.getByRole("button", { name: "Retry saving reviews", exact: true }).click();
 	await expect(page.getByRole("status", { name: "Review outcome" })).toHaveText("Scenario reviews saved.");
+	await expect(counts(page)).toHaveText("0 of 4 approved · Showing 4 scenarios");
 	expect(api.requests.review[1].payload).toEqual(api.requests.review[0].payload);
 	expect(api.requests.review[1].headers["x-request-id"]).toBe(api.requests.review[0].headers["x-request-id"]);
 });
@@ -99,6 +102,7 @@ test("conflict reload preserves a hidden draft and compares new flags before sav
 	await expect(save).toBeDisabled();
 	await comparison.getByRole("button", { name: /Discard edit/ }).click();
 	await page.getByRole("searchbox", { name: "Search use cases" }).clear();
+	await expect(counts(page)).toHaveText("0 of 4 approved · Showing 4 scenarios");
 	await expect(status(page)).toHaveValue("needs_review");
 	await expect(page.getByRole("button", { name: `Quality flags for ${scenarioId}` })).toContainText("(1)");
 	expect(api.requests.review).toHaveLength(1);
@@ -151,6 +155,7 @@ for (const [width, height] of [
 			const preview = row.getByRole("button", { name: `Review ${second.id}: ${second.title}`, exact: true });
 			await expect(identity).toHaveText(second.id);
 			await expect(decision).toHaveValue("needs_review");
+			await expect(counts(page)).toHaveText("0 of 4 approved · Showing 4 scenarios");
 			await row.evaluate((element) => element.scrollIntoView({ block: "center", behavior: "instant" }));
 			await preview.press("Tab");
 			await expect(decision).toBeFocused();
@@ -159,6 +164,9 @@ for (const [width, height] of [
 			await expect(decision).toBeFocused();
 			await expect(decision).toHaveCSS("outline-style", "solid");
 			await expect(row.getByText("Unsaved", { exact: true })).toBeVisible();
+			await expect(counts(page)).toBeVisible();
+			await expect(counts(page)).toHaveAttribute("aria-atomic", "true");
+			await expect(counts(page)).toHaveText("1 unsaved review · 0 of 4 approved at last save · Showing 4 scenarios");
 			for (const item of [identity, preview, decision]) await expect(item).toBeInViewport({ ratio: 1 });
 			expect(await region.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
 			if (touch) {
@@ -176,6 +184,7 @@ for (const [width, height] of [
 			if (touch) await save.tap();
 			else await save.press("Enter");
 			await expect(page.getByRole("status", { name: "Review outcome" })).toHaveText("Scenario reviews saved.");
+			await expect(counts(page)).toHaveText("1 of 4 approved · Showing 4 scenarios");
 			expect(api.requests.review).toHaveLength(1);
 			expect(api.requests.review[0].payload.scenario_reviews).toEqual([
 				{ requirement_id: second.requirement_id, scenario_id: second.id, status: "approved", quality_flags: [] },
