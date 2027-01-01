@@ -100,7 +100,7 @@ for (const [width, height] of [
 			const path = `/integrations/${provider}/connection`;
 			await page.route(`**${path}`, async (route) => {
 				if (route.request().method() !== "POST") return route.fallback();
-				if (++posts <= 3) {
+				if (++posts <= 4) {
 					if (pending) await pending.promise;
 					return route.fulfill({ status: 422, json: { detail: "raw synthetic-token rejected" } });
 				}
@@ -124,12 +124,45 @@ for (const [width, height] of [
 			const token = card.getByLabel(name === "JIRA" ? "JIRA API token" : "Azure DevOps PAT", { exact: true });
 			await token.fill("synthetic-token");
 			await expect(error).toHaveCount(0);
-			await submit.click();
+			await page.keyboard.press("Tab");
+			await expect(submit).toBeFocused();
+			await page.keyboard.press("Enter");
 			await expect(error).toContainText(`Could not connect to ${name}`);
 			await expect(dialog).not.toContainText("synthetic-token");
+			await expect(submit).toBeFocused();
+			await expect(submit).toHaveAccessibleDescription(await error.innerText());
+			await expect(submit).toBeEnabled();
+			for (const target of [error, submit]) {
+				await expect(target).toBeInViewport({ ratio: 0.99 });
+				await expectVisuallyContained(target, panel);
+			}
+			await page.keyboard.press("Shift+Tab");
+			await expect(token).toBeFocused();
+			expect(posts).toBe(1);
+
+			// A pending action stays in the tab order but cannot submit a second request.
+			await token.fill("retry-2");
+			await expect(error).toHaveCount(0);
+			pending = createDeferred();
+			try {
+				await page.keyboard.press("Tab");
+				await page.keyboard.press("Enter");
+				const connecting = card.getByRole("button", { name: /Connecting/ });
+				await expect(connecting).toHaveAttribute("aria-disabled", "true");
+				await expect(connecting).toBeFocused();
+				await page.keyboard.press("Enter");
+				await page.keyboard.press("Shift+Tab");
+				await expect(token).toBeFocused();
+			} finally {
+				pending.resolve();
+			}
+			await expect(error).toContainText(`Could not connect to ${name}`);
+			await expect(token).toBeFocused();
+			await expect(token).toHaveValue("retry-2");
+			expect(posts).toBe(2);
 			for (const [attempt, timing] of [
-				[2, "after-return"],
-				[3, "while-away"],
+				[3, "after-return"],
+				[4, "while-away"],
 			]) {
 				await token.fill(`retry-${attempt}`);
 				await expect(error).toHaveCount(0);
@@ -179,7 +212,7 @@ for (const [width, height] of [
 			await submit.click();
 			await expect(card).toContainText(`${name} test user`);
 			await expect(error).toHaveCount(0);
-			expect(posts).toBe(4);
+			expect(posts).toBe(5);
 		}
 		await panel.focus();
 		for (const provider of ["JIRA", "Azure DevOps"]) {

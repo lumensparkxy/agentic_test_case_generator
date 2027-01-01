@@ -1,6 +1,5 @@
-import ConnectedActions from "./ConnectedActions";
-import { Alert } from "../ui/surfaces";
-import { Field, Input, Button } from "../ui/controls";
+import ConnectionActions from "./ConnectionActions";
+import { Field, Input } from "../ui/controls";
 export default function AzureDevOpsConnectionSettings({
 	azureDevOpsConnected,
 	azureDevOpsConnection,
@@ -77,28 +76,26 @@ export default function AzureDevOpsConnectionSettings({
 							API access.
 						</span>
 					</Field>
-					<div ref={actionsRef} className="panel-form button-row jira-connection-actions">
-						{error && (
-							<Alert role="alert" tone="danger">
-								{error}
-							</Alert>
-						)}
-						<Button onClick={connect} disabled={authActionDisabled || isSavingAzureDevOpsConnection || isAzureDevOpsConnectionLoading}>
-							{isSavingAzureDevOpsConnection ? "⏳ Connecting..." : "Connect Azure DevOps"}
-						</Button>
-						{isAzureDevOpsConnectionLoading && <span className="helper-text">Refreshing Azure DevOps connection…</span>}
-					</div>
+					<ConnectionActions
+						provider="Azure DevOps"
+						actionsRef={actionsRef}
+						error={error}
+						disabled={authActionDisabled}
+						refreshing={isAzureDevOpsConnectionLoading}
+						pending={isSavingAzureDevOpsConnection}
+						onAction={connect}
+					/>
 				</div>
 			) : (
-				<ConnectedActions
+				<ConnectionActions
 					provider="Azure DevOps"
 					actionsRef={actionsRef}
 					error={error}
 					disabled={authActionDisabled}
 					refreshing={isAzureDevOpsConnectionLoading}
-					deleting={isDeletingAzureDevOpsConnection}
+					pending={isDeletingAzureDevOpsConnection}
 					refresh={() => refreshAzureDevOpsConnectionStatus(currentUser)}
-					disconnect={disconnect}
+					onAction={disconnect}
 				/>
 			)}
 		</div>
