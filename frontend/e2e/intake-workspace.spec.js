@@ -793,42 +793,63 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 		expect([...writes, ...errors]).toEqual([]);
 	});
 
-	test("a separate clarification draft survives both failed and successful deferral", async ({ page }) => {
-		const { getProject, writes, errors } = await fixture(page, { existing: true, failFirstDeferral: true });
-		await page.goto(`${root}/review`);
-		const queue = await addSupervisorQuestion(page);
-		const panel = page.getByRole("region", { name: "Shared project corrections", exact: true });
-		const questionField = queue.getByLabel("What needs clarification?");
-		const requirement = queue.getByLabel("Requirement needing clarification");
-		await expect(questionField).toHaveValue("");
-		await expect(requirement).toHaveValue("");
-		const currencyQuestion = "Which currency should be used for express checkout?";
-		await requirement.selectOption(rows[0].id);
-		await questionField.fill(currencyQuestion);
-		await button(queue, "Defer REQ-202").click();
-		const reasonField = panel.getByLabel("Reason for the scope decision");
-		await reasonField.fill(reason);
-		const payload = { action: "defer", base_project_revision: getProject().current_revision, reason };
-		const path = `${root}/quality-findings/threshold-question`;
-		for (const attempt of [1, 2]) {
-			const request = page.waitForRequest(`**${path}`);
-			await button(panel, "Defer affected scope").click();
-			expect((await request).postDataJSON()).toEqual(payload);
-			if (attempt === 1) {
-				await expect(panel.getByRole("alert")).toContainText("Could not save this deferral.");
-				await expect(reasonField).toHaveValue(reason);
-			} else {
-				await expect(queue).toContainText("REQ-202 · deferred");
-				await expect(panel.getByLabel("Finding to resolve")).toHaveValue("");
+	for (const [width, height] of [
+		[1280, 720],
+		[320, 568],
+	]) {
+		test(`a separate clarification draft survives visible deferral failure and retry at ${width}x${height}`, async ({ page }, testInfo) => {
+			await page.setViewportSize({ width, height });
+			const { getProject, writes, errors } = await fixture(page, { existing: true, failFirstDeferral: true });
+			await page.goto(`${root}/review`);
+			const queue = await addSupervisorQuestion(page);
+			const panel = page.getByRole("region", { name: "Shared project corrections", exact: true });
+			const questionField = queue.getByLabel("What needs clarification?");
+			const requirement = queue.getByLabel("Requirement needing clarification");
+			await expect(questionField).toHaveValue("");
+			await expect(requirement).toHaveValue("");
+			const currencyQuestion = "Which currency should be used for express checkout?";
+			await requirement.selectOption(rows[0].id);
+			await questionField.fill(currencyQuestion);
+			await button(queue, "Defer REQ-202").click();
+			await expect(questionField).toBeVisible();
+			const disclosure = panel.locator("details").filter({ has: page.getByLabel("Reason for the scope decision") });
+			const reasonField = disclosure.getByLabel("Reason for the scope decision");
+			const defer = button(disclosure, "Defer affected scope");
+			const alert = disclosure.getByRole("alert");
+			const scope = page.getByRole("status").filter({ hasText: /approved in scope/ });
+			await reasonField.fill(reason);
+			const payload = { action: "defer", base_project_revision: getProject().current_revision, reason };
+			const path = `${root}/quality-findings/threshold-question`;
+			for (const attempt of [1, 2]) {
+				const request = page.waitForRequest(`**${path}`);
+				await defer.click();
+				expect((await request).postDataJSON()).toEqual(payload);
+				if (attempt === 1) {
+					await expect(alert).toContainText("Could not save this deferral.");
+					await expect(alert).toBeFocused();
+					await expect(defer).toBeEnabled();
+					await page.screenshot({ path: testInfo.outputPath(`deferral-error-${width}.png`) });
+					await expect(alert).toBeInViewport({ ratio: 1 });
+					await expect(defer).toBeInViewport({ ratio: 1 });
+					await expect(reasonField).toHaveValue(reason);
+					await expect(queue).toContainText("REQ-202 · open");
+					await expect(scope).toHaveText("1/2 approved in scope · 1 open question · 0 deferred · 0 excluded · 0 rejected");
+				} else {
+					await expect(queue).toContainText("REQ-202 · deferred");
+					await expect(panel.getByLabel("Finding to resolve")).toHaveValue("");
+					await expect(panel.getByRole("alert")).toHaveCount(0);
+					await expect(scope).toHaveText("1/1 approved in scope · 0 open questions · 1 deferred · 0 excluded · 0 rejected");
+				}
+				await expect(questionField).toHaveValue(currencyQuestion);
+				await expect(requirement).toHaveValue(rows[0].id);
 			}
-			await expect(questionField).toHaveValue(currencyQuestion);
-			await expect(requirement).toHaveValue(rows[0].id);
-		}
-		await button(queue, "Answer REQ-202").click();
-		await expect(reasonField).toHaveValue("");
-		expect(writes).toEqual([`POST ${root}/quality-findings`, `POST ${path}`, `POST ${path}`]);
-		expect(errors).toEqual([]);
-	});
+			await button(queue, "Answer REQ-202").click();
+			await expect(reasonField).toHaveValue("");
+			await expect(alert).toHaveCount(0);
+			expect(writes).toEqual([`POST ${root}/quality-findings`, `POST ${path}`, `POST ${path}`]);
+			expect(errors).toEqual([]);
+		});
+	}
 
 	test("retries a direct deferral and restores generation scope after answering and reviewing the requirement", async ({
 		page,
