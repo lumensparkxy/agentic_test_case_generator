@@ -384,6 +384,11 @@ export default function App() {
 	const projectOperationUserRef = useRef("");
 	const workflowMainRef = useRef(null);
 	const requirementImportControl = useRef(null);
+	const focusFeedbackError = useCallback((node) => {
+		if (!node) return;
+		node.closest("details").open = true;
+		node.focus();
+	}, []);
 	const requirementExtractionAttempts = useRef(new Map());
 	const contextAnalysisAttempt = useRef(null);
 	const testingIntentSave = useRef(null);
@@ -3420,7 +3425,18 @@ export default function App() {
 	const submittingRequirementPreview = isParsing || isImportingFromJira || isImportingFromAzureDevOps;
 	const requirementIntakeBlocked = requirementExtraction.blocked || (requirementExtraction.managed && submittingRequirementPreview);
 
-	const submitRequirementPreview = async ({ path, body, headers = {}, input, upload = null, operationScope, setBusy, pendingMessage }) => {
+	const submitRequirementPreview = async ({
+		path,
+		body,
+		headers = {},
+		input,
+		upload = null,
+		operationScope,
+		setBusy,
+		pendingMessage,
+		withFeedback = false,
+	}) => {
+		const originPath = window.location.pathname;
 		const managed = requirementExtraction.managed;
 		const fingerprint = JSON.stringify([operationScope, input]);
 		const attempts = requirementExtractionAttempts.current;
@@ -3485,6 +3501,9 @@ export default function App() {
 			if (!isCurrent()) return;
 			imports.accept(data);
 			clearAttempt = true;
+			if (withFeedback && reviewScope && originPath === window.location.pathname) {
+				navigate(buildProjectWorkspacePath(navigationProjectId, "inputs"));
+			}
 			setStatus("Incoming requirements are ready to compare. The project baseline has not changed.");
 			await Promise.all([refreshUsageSummary(), refreshBillingEntitlements()]);
 		} catch (error) {
@@ -3493,7 +3512,7 @@ export default function App() {
 					error instanceof TypeError || error instanceof SyntaxError
 						? "The requirements preview could not be confirmed. Retry with the same inputs."
 						: error.message;
-				imports.setExtractionError(message);
+				imports.setExtractionError(message, withFeedback);
 				setStatus(message);
 			}
 		} finally {
@@ -3868,6 +3887,7 @@ export default function App() {
 			body: formData,
 			input: [currentProjectRevision, paste, workflowSettingsPayload, feedback, existing],
 			upload,
+			withFeedback,
 			operationScope,
 			setBusy: setIsParsing,
 			pendingMessage: withFeedback ? "Refining requirements with feedback..." : "Parsing requirements...",
@@ -6759,17 +6779,29 @@ export default function App() {
 													</p>
 													<Textarea
 														className="feedback-textarea"
+														aria-label="Requirement feedback"
+														aria-describedby={imports.feedbackError ? "requirement-feedback-error" : undefined}
 														placeholder="Enter your feedback here... e.g., 'Merge REQ-003 and REQ-004 into one', 'Split REQ-001 into multiple requirements', 'REQ-005 is too vague, make it more specific', 'Add a requirement for error handling', etc."
 														value={reqFeedback}
 														onChange={(e) => setReqFeedback(e.target.value)}
 														rows={4}
 													/>
+													{imports.feedbackError && (
+														<Alert id="requirement-feedback-error" role="alert" tone="danger" tabIndex={-1} ref={focusFeedbackError}>
+															{imports.feedbackError}
+															{reviewScope && requirementExtraction.managed && (
+																<>
+																	{" "}
+																	<RouteLink to={buildProjectWorkspacePath(navigationProjectId, "inputs")} navigate={navigate}>
+																		Check extraction status in Inputs
+																	</RouteLink>
+																</>
+															)}
+														</Alert>
+													)}
 													<div className="feedback-actions">
 														<Button
-															onClick={() => {
-																if (reviewScope) navigate(buildProjectWorkspacePath(navigationProjectId, "inputs"));
-																void parseRequirements(true);
-															}}
+															onClick={() => void parseRequirements(true)}
 															disabled={!reqFeedback.trim() || isParsing || requirementActionDisabled || requirementIntakeBlocked}
 															className="feedback-button"
 														>

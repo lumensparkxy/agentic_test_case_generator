@@ -16,7 +16,8 @@ export default function useRequirementImports(request, projectId, enabled, onApp
 	const [pending, setPending] = useState([]);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const [extractionError, setExtractionError] = useState("");
+	const [failure, setFailure] = useState(null);
+	const setExtractionError = (message, feedback = false) => setFailure(message ? { message, feedback } : null);
 	const [stalePreview, setStalePreview] = useState(false);
 	const [message, setMessage] = useState("");
 	useEffect(() => {
@@ -151,7 +152,8 @@ export default function useRequirementImports(request, projectId, enabled, onApp
 		pending: current ? pending : [],
 		busy: current && busy,
 		error: current ? error : "",
-		extractionError: current ? extractionError : "",
+		extractionError: current && failure && !failure.feedback ? failure.message : "",
+		feedbackError: current && failure?.feedback ? failure.message : "",
 		setExtractionError,
 		stalePreview: current && stalePreview,
 		message: current ? message : "",
