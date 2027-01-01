@@ -3839,9 +3839,10 @@ export default function App() {
 			setStatus(`Requirement workflows are locked. Contact ${contactEmail} to upgrade.`);
 			return;
 		}
-		const sourceFile =
-			requirementSourceMode === "paste" ? new File([pasteDraft.value], "pasted-requirements.md", { type: "text/markdown" }) : file;
-		if ((!sourceFile || (requirementSourceMode === "paste" && !pasteDraft.value.trim())) && !withFeedback) return;
+		// Only an explicit import can use a draft source in the request or its retry identity.
+		const paste = !withFeedback && requirementSourceMode === "paste" ? pasteDraft.value : null;
+		const upload = !withFeedback && requirementSourceMode === "file" ? file : null;
+		if (withFeedback ? !reqFeedback.trim() : !upload && !paste?.trim()) return;
 		const operationScope = captureProjectOperationScope();
 		if (!operationScope || operationScope.projectId !== currentProjectId) {
 			setStatus("Open a QA project before parsing requirements.");
@@ -3852,7 +3853,8 @@ export default function App() {
 		const workflowSettingsPayload = buildWorkflowSettingsPayload(requirementWorkflowSettings);
 		const feedback = withFeedback ? reqFeedback : "";
 		const existing = feedback ? JSON.stringify(requirements) : "";
-		if (sourceFile) formData.append("file", sourceFile);
+		if (upload) formData.append("file", upload);
+		if (paste) formData.append("file", new File([paste], "pasted-requirements.md", { type: "text/markdown" }));
 		if (workflowSettingsPayload) formData.append("workflow_settings", JSON.stringify(workflowSettingsPayload));
 		formData.append("project_id", operationScope.projectId);
 		formData.append("import_mode", "review");
@@ -3864,14 +3866,8 @@ export default function App() {
 		await submitRequirementPreview({
 			path: API_CONTRACT_ENDPOINTS.requirementsParse.path,
 			body: formData,
-			input: [
-				currentProjectRevision,
-				requirementSourceMode === "paste" ? pasteDraft.value : null,
-				workflowSettingsPayload,
-				feedback,
-				existing,
-			],
-			upload: requirementSourceMode === "file" ? sourceFile : null,
+			input: [currentProjectRevision, paste, workflowSettingsPayload, feedback, existing],
+			upload,
 			operationScope,
 			setBusy: setIsParsing,
 			pendingMessage: withFeedback ? "Refining requirements with feedback..." : "Parsing requirements...",
