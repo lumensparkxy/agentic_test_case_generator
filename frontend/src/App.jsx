@@ -6510,7 +6510,7 @@ export default function App() {
 
 											{reviewScope && (
 												<ProjectSyncPanel
-													key={`scope-sync-${navigationProjectId}`}
+													key={JSON.stringify([currentUser?.sub, navigationProjectId])}
 													project={currentProject}
 													request={apiRequest}
 													onUpdated={() => openProject(navigationProjectId, { silent: true })}

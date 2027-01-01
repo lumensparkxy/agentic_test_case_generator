@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { seedAuthenticatedSession } from "./support/auth.js";
 import { expectNoDocumentOverflow } from "./support/layout.js";
+import { openQaProjectByName } from "./support/projects.js";
 import { installUseCaseReviewApi, USE_CASE_PROJECT_ID, useCaseProjectFixture, useCaseSnapshotFixture } from "./support/use-case-review.js";
 
 const root = `/projects/${USE_CASE_PROJECT_ID}`;
@@ -733,6 +734,99 @@ test.describe("Intake and scope in the 2.0 workspaces", { tag: "@workspace-only"
 			`POST ${root}/quality-findings/threshold-question`,
 			`POST ${root}/quality-findings/threshold-question`,
 		]);
+		expect(errors).toEqual([]);
+	});
+
+	test("clarification drafts follow each finding and stay out of other projects with the same IDs", async ({ page }) => {
+		const { getProject, writes, errors } = await fixture(page, { existing: true });
+		const other = { ...getProject(), project_id: "other-checkout", name: "Other checkout" };
+		const findings = rows.map((row) => ({
+			id: `question-${row.id}`,
+			category: "ambiguous_requirement",
+			status: "open",
+			summary: `Clarify the policy for ${row.id}`,
+			source_snapshot_id: other.current_snapshots.requirements.snapshot_id,
+			requirement_ids: [row.id],
+		}));
+		await page.route("**/projects", (route) => route.fulfill({ json: { projects: [getProject(), other] } }));
+		await page.route(`**/projects/${other.project_id}`, (route) => route.fulfill({ json: other }));
+		await page.route("**/projects/*/quality-findings", (route) =>
+			route.fulfill({ json: { project_revision: other.current_revision, findings } })
+		);
+		await page.goto(`${root}/review`);
+		const panel = page.getByRole("region", { name: "Shared project corrections", exact: true });
+		const picker = panel.getByLabel("Finding to resolve");
+		const decision = panel.getByLabel("Accepted business decision");
+		const correction = panel.getByLabel("Corrected source · REQ-202");
+		const reasonField = panel.getByLabel("Reason for the scope decision");
+		const rule = "Require approval starting at USD 600.";
+		await button(panel, "Defer REQ-202").click();
+		await decision.fill(rule);
+		await correction.fill(answer);
+		await reasonField.fill(reason);
+		await picker.selectOption("");
+		await expect(decision).toHaveCount(0);
+		await button(panel, "Defer REQ-101").click();
+		await expect(decision).toHaveValue("");
+		await expect(reasonField).toHaveValue("");
+		await decision.fill("Allow expired cards only after revalidation.");
+		await panel.getByLabel("Corrected source · REQ-101").fill("Revalidate saved cards before checkout.");
+		await reasonField.fill("Waiting for the payment team.");
+		await picker.selectOption("question-REQ-202");
+		await expect(decision).toHaveValue(rule);
+		await expect(correction).toHaveValue(answer);
+		await expect(reasonField).toHaveValue(reason);
+		await panel.getByText("Ask about a missing business rule", { exact: true }).click();
+		const questionField = panel.getByLabel("What needs clarification?");
+		await questionField.fill(question);
+
+		await button(page, "Show app menu").click();
+		await openQaProjectByName(page, other.name);
+		await expect(workspace(page, "Review")).toHaveAttribute("href", `/projects/${other.project_id}/review`);
+		await workspace(page, "Review").click();
+		await expect(picker).toHaveValue("");
+		await button(panel, "Defer REQ-202").click();
+		await expect(decision).toHaveValue("");
+		await expect(correction).toHaveValue(rows[1].text);
+		await expect(reasonField).toHaveValue("");
+		await expect(questionField).toHaveValue("");
+		expect([...writes, ...errors]).toEqual([]);
+	});
+
+	test("a separate clarification draft survives both failed and successful deferral", async ({ page }) => {
+		const { getProject, writes, errors } = await fixture(page, { existing: true, failFirstDeferral: true });
+		await page.goto(`${root}/review`);
+		const queue = await addSupervisorQuestion(page);
+		const panel = page.getByRole("region", { name: "Shared project corrections", exact: true });
+		const questionField = queue.getByLabel("What needs clarification?");
+		const requirement = queue.getByLabel("Requirement needing clarification");
+		await expect(questionField).toHaveValue("");
+		await expect(requirement).toHaveValue("");
+		const currencyQuestion = "Which currency should be used for express checkout?";
+		await requirement.selectOption(rows[0].id);
+		await questionField.fill(currencyQuestion);
+		await button(queue, "Defer REQ-202").click();
+		const reasonField = panel.getByLabel("Reason for the scope decision");
+		await reasonField.fill(reason);
+		const payload = { action: "defer", base_project_revision: getProject().current_revision, reason };
+		const path = `${root}/quality-findings/threshold-question`;
+		for (const attempt of [1, 2]) {
+			const request = page.waitForRequest(`**${path}`);
+			await button(panel, "Defer affected scope").click();
+			expect((await request).postDataJSON()).toEqual(payload);
+			if (attempt === 1) {
+				await expect(panel.getByRole("alert")).toContainText("Could not save this deferral.");
+				await expect(reasonField).toHaveValue(reason);
+			} else {
+				await expect(queue).toContainText("REQ-202 · deferred");
+				await expect(panel.getByLabel("Finding to resolve")).toHaveValue("");
+			}
+			await expect(questionField).toHaveValue(currencyQuestion);
+			await expect(requirement).toHaveValue(rows[0].id);
+		}
+		await button(queue, "Answer REQ-202").click();
+		await expect(reasonField).toHaveValue("");
+		expect(writes).toEqual([`POST ${root}/quality-findings`, `POST ${path}`, `POST ${path}`]);
 		expect(errors).toEqual([]);
 	});
 
