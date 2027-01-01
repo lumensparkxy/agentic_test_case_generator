@@ -302,6 +302,66 @@ test("an uncertain extraction keeps the request ID when the user retries the sam
 	expect(state.applies).toHaveLength(0);
 });
 
+test("feedback and its retry exclude unsubmitted requirement sources", { tag: "@p1" }, async ({ page }) => {
+	const inputsWorkspace = process.env.E2E_PROJECT_WORKSPACES_V2 === "true";
+	const { extractions } = await setup(page, { inputsWorkspace, extractionInterruption: "repeated-transport" });
+	const button = (name) => page.getByRole("button", { name, exact: true });
+	const paste = page.getByRole("radio", { name: "Paste text", exact: true });
+	const draft = "Unsubmitted policy for a different project.";
+	const upload = { name: "draft.md", mimeType: "text/markdown", buffer: Buffer.from(draft) };
+	const feedback = "Clarify the approval step for REQ-001.";
+	const submitFeedback = async () => {
+		if (inputsWorkspace) await button("Review scope").click();
+		else await button("Hide import setup").click();
+		const editor = page.getByPlaceholder(/Enter your feedback here/i);
+		if (!(await editor.isVisible())) await page.getByText("Human Feedback", { exact: true }).click();
+		await editor.fill(feedback);
+		await page.getByRole("button", { name: /Implement Changes/i }).click();
+	};
+
+	await button("Open settings").click();
+	await page.getByRole("spinbutton", { name: "Approval threshold", exact: true }).first().fill("87");
+	await button("Close settings dialog").click();
+	await button("Import requirements").click();
+	if (inputsWorkspace) {
+		await paste.check();
+		await page.getByLabel("Requirements text", { exact: true }).fill(draft);
+	} else await page.getByLabel("Requirements file", { exact: true }).setInputFiles(upload);
+	await submitFeedback();
+	if (!inputsWorkspace) await button("Import requirements").click();
+	await expect(page.getByRole("alert").filter({ hasText: "The requirements preview could not be confirmed" })).toBeVisible();
+	expect(extractions).toHaveLength(2);
+
+	// Retry from an empty source selection after dropping the file or switching away from the paste.
+	if (!inputsWorkspace) await paste.check();
+	await page.getByRole("radio", { name: "File upload", exact: true }).check();
+	await expect(button("Parse Requirements")).toBeDisabled();
+	await submitFeedback();
+	await expect(page.getByRole("heading", { name: "Compare incoming requirements" })).toBeVisible();
+	const { id, body } = extractions[0];
+	expect(id).toBeTruthy();
+	expect(extractions).toEqual(Array(3).fill(extractions[0]));
+	expect(body).not.toContain('name="file"');
+	expect(body).not.toContain(draft);
+	expect(body).toContain(`name="project_id"\r\n\r\n${ID}\r\n`);
+	expect(body).toContain('name="base_project_revision"\r\n\r\n7\r\n');
+	expect(body).toContain('name="workflow_settings"\r\n\r\n{"approval_threshold":87}\r\n');
+	expect(body).toContain(`name="feedback"\r\n\r\n${feedback}\r\n`);
+	expect(body).toContain(`name="existing_requirements"\r\n\r\n${JSON.stringify(originals)}\r\n`);
+
+	await button("Cancel import").click();
+	await button("Import requirements").click();
+	if (inputsWorkspace) await paste.check();
+	else await page.getByLabel("Requirements file", { exact: true }).setInputFiles(upload);
+	await button("Parse Requirements").click();
+	await expect(page.getByRole("heading", { name: "Compare incoming requirements" })).toBeVisible();
+	expect(extractions).toHaveLength(4);
+	expect(extractions[3].id).not.toBe(id);
+	expect(extractions[3].body).toContain(`name="file"; filename="${inputsWorkspace ? "pasted-requirements.md" : upload.name}"`);
+	expect(extractions[3].body).toContain(draft);
+	expect(extractions[3].body).not.toContain('name="feedback"');
+});
+
 for (const [connector, sourceLabel, buttonLabel, selector] of [
 	["jira", "JIRA Cloud", "Import QA-416", { epic_key: "QA-416" }],
 	["azure-devops", "Azure DevOps", "Import #416", { project: "QA Project", work_item_id: 416 }],
