@@ -11,7 +11,8 @@ export default function useRequirementImports(request, projectId, enabled, onApp
 	const pendingRead = useRef(null);
 	const lock = useRef(false);
 	const attempt = useRef(null);
-	const [preview, setPreview] = useState(null);
+	const [review, setReview] = useState(null);
+	const preview = review?.preview;
 	const [pending, setPending] = useState([]);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
@@ -62,7 +63,7 @@ export default function useRequirementImports(request, projectId, enabled, onApp
 	useEffect(() => {
 		epoch.current++;
 		loadedScope.current = scope;
-		setPreview(null);
+		setReview(null);
 		setPending([]);
 		setError("");
 		setExtractionError("");
@@ -77,13 +78,13 @@ export default function useRequirementImports(request, projectId, enabled, onApp
 			pendingRead.current?.abort();
 		};
 	}, [load, scope]);
-	const accept = (value) => {
+	const accept = (value, renewDraft) => {
 		if (activeScope.current !== scope) return;
 		if (!value?.import_id || value.project_id !== projectId || !Array.isArray(value.candidates)) {
 			throw new Error("Import review is unavailable. Update the API and UI together before importing.");
 		}
 		pendingRead.current?.abort();
-		setPreview(value);
+		setReview({ preview: value, initialDraft: renewDraft?.(value) });
 		setError("");
 		setExtractionError("");
 		setStalePreview(false);
@@ -115,18 +116,18 @@ export default function useRequirementImports(request, projectId, enabled, onApp
 					`${counts.added || 0} added · ${counts.updated || 0} updated · ${counts.retired || 0} retired · ${counts.active || 0} active requirements`
 				);
 				attempt.current = null;
-				setPreview(null);
+				setReview(null);
 			} else if (kind === "compare") {
 				const value = await read(`${root}/${preview.import_id}/compare`, { method: "POST" });
 				if (!isCurrent()) return;
-				accept(value);
+				accept(value, payload);
 				const project = await read(`/projects/${encodeURIComponent(projectId)}`);
 				if (!isCurrent()) return;
 				await applied.current(project, false);
 			} else {
 				await read(`${root}/${preview.import_id}`, { method: "DELETE" });
 				if (!isCurrent()) return;
-				setPreview(null);
+				setReview(null);
 				attempt.current = null;
 			}
 			await load();
@@ -146,6 +147,7 @@ export default function useRequirementImports(request, projectId, enabled, onApp
 	const current = loadedScope.current === scope;
 	return {
 		preview: current ? preview : null,
+		initialDraft: current ? review?.initialDraft : null,
 		pending: current ? pending : [],
 		busy: current && busy,
 		error: current ? error : "",

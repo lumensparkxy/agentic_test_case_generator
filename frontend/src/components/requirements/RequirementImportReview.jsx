@@ -39,6 +39,58 @@ function referenceKey(source) {
 	]);
 }
 
+const defaultActions = { unchanged: "keep", updated: "update", new: "add" };
+
+// The server can renumber candidates and source imports on each comparison.
+function matchKey({ requirement: r }) {
+	return JSON.stringify([
+		r.id,
+		r.text,
+		r.requirement_uid,
+		r.source_system,
+		r.source_issue_key,
+		r.source_path,
+		r.source_section,
+		r.source_excerpt,
+		r.source_issue_updated_at,
+		r.original_requirement_ids,
+		r.sources?.map(referenceKey).sort(),
+	]);
+}
+
+function uniqueCandidates(rows) {
+	const unique = new Map();
+	for (const row of rows) {
+		const key = matchKey(row);
+		unique.set(key, unique.has(key) ? null : row);
+	}
+	return unique;
+}
+
+function initialReview(preview, previous, choices) {
+	const decisions = {};
+	const sameSource = previous && previous.source_name === preview.source_name && previous.operation === preview.operation;
+	const prior = sameSource && uniqueCandidates(previous.candidates);
+	const incoming = sameSource && uniqueCandidates(preview.candidates);
+	for (const row of preview.candidates) {
+		const id = row.candidate_id;
+		const target = row.target_requirement_uid || null;
+		let action = defaultActions[row.classification] || "";
+		if (previous) {
+			const key = matchKey(row);
+			const old = sameSource && incoming.get(key) && prior.get(key);
+			const choice = old && choices[old.candidate_id];
+			if (!choice || (old.target_requirement_uid || null) !== target || old.classification !== row.classification) {
+				action = "";
+			} else if (choice.action === "skip") action = "skip";
+			else if (choice.action !== action || choice.target_requirement_uid !== target) action = "";
+		}
+		decisions[id] = { candidate_id: id, action, target_requirement_uid: action && action !== "skip" ? target : null };
+	}
+	// Retirement scope and confirmation must be selected again against the new baseline.
+	return { scope: [], decisions, renewed: Boolean(previous) };
+}
+
 function importEffect({ preview, current, decisions, counts, retiring, stale }) {
 	if (stale) return { description: "Compare again before applying." };
 	if (counts.needs_decision)
@@ -79,7 +131,7 @@ function importEffect({ preview, current, decisions, counts, retiring, stale }) 
 	};
 }
 
-export default function RequirementImportReview({ preview, identity, revision, busy, error, stalePreview, onAction }) {
+export default function RequirementImportReview({ preview, initialDraft, identity, revision, busy, error, stalePreview, onAction }) {
 	const heading = useRef(null);
 	const actionBar = useRef(null);
 	const filterControl = useRef(null);
@@ -95,27 +147,15 @@ export default function RequirementImportReview({ preview, identity, revision, b
 		projectId: preview.project_id,
 		snapshotId: `${preview.import_id}:${preview.base_project_revision}`,
 		name: "source-comparison",
-		initialValue: {
-			scope: [],
-			decisions: Object.fromEntries(
-				preview.candidates.map((c) => [
-					c.candidate_id,
-					{
-						candidate_id: c.candidate_id,
-						action:
-							c.classification === "unchanged"
-								? "keep"
-								: c.classification === "updated"
-									? "update"
-									: c.classification === "new"
-										? "add"
-										: "",
-						target_requirement_uid: c.target_requirement_uid || null,
-					},
-				])
-			),
-		},
+		initialValue: initialDraft ?? initialReview(preview),
 	});
+	const savedComparison = useRef(null);
+	useEffect(() => {
+		if (identity && initialDraft && draft.value === initialDraft && savedComparison.current !== initialDraft) {
+			savedComparison.current = initialDraft;
+			draft.setValue(initialDraft);
+		}
+	}, [identity, initialDraft, draft]);
 	const { scope, decisions } = draft.value;
 	const finish = async (action, payload) => {
 		if (await onAction(action, payload)) draft.clear();
@@ -196,6 +236,11 @@ export default function RequirementImportReview({ preview, identity, revision, b
 				</p>
 			</div>
 			{draft.error && <p role="alert">{draft.error}</p>}
+			{draft.value.renewed && counts.needs_decision > 0 && (
+				<p role="status" className="import-notice">
+					Check the rows marked “Needs decision” before applying this comparison. Use the filter to see them together.
+				</p>
+			)}
 			{preview.warnings.map((warning) => (
 				<p key={warning} className="import-notice">
 					{warning}
@@ -429,7 +474,11 @@ export default function RequirementImportReview({ preview, identity, revision, b
 						Cancel import
 					</Button>
 				)}
-				<Button className="secondary" disabled={busy || Boolean(preview.recovery_snapshot_ids.length)} onClick={() => onAction("compare")}>
+				<Button
+					className="secondary"
+					disabled={busy || Boolean(preview.recovery_snapshot_ids.length)}
+					onClick={() => onAction("compare", (next) => initialReview(next, preview, decisions))}
+				>
 					Compare again
 				</Button>
 				{effect.finishOnly ? (
