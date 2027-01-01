@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { seedAuthenticatedSession } from "./support/auth.js";
-import { expectNoDocumentOverflow } from "./support/layout.js";
+import { expectNoDocumentOverflow, settleLayout } from "./support/layout.js";
 import {
 	createDeferred,
 	installWorkspaceApi,
@@ -153,11 +153,11 @@ async function setup(page, { failOnce = false, delayEarlier = false } = {}) {
 		const id = new URL(request.url()).pathname.split("/").at(-1);
 		reads.push(id);
 		expect(request.method()).toBe("GET");
-		if (delayEarlier && id === priorReport) await earlierGate.promise;
 		if (failOnce) {
 			failOnce = false;
 			return route.fulfill({ status: 503, json: { detail: "Evidence lookup temporarily failed." } });
 		}
+		if (delayEarlier && id === priorReport) await earlierGate.promise;
 		if (!reports[id]) return route.fulfill({ status: 404 });
 		try {
 			await route.fulfill({ json: reports[id] });
@@ -296,6 +296,46 @@ test("returns from an original case to the same saved report and case link", { t
 	expect(api.writes).toEqual([]);
 	expect(api.errors).toEqual([]);
 });
+
+for (const moveFocus of [false, true]) {
+	test(`keyboard retry of a saved report ${moveFocus ? "respects focus moved to the export link" : "restores focus to the heading"}`, async ({
+		page,
+	}) => {
+		const api = await setup(page, { failOnce: true, delayEarlier: moveFocus });
+		await page.goto(pathFor(priorReport));
+		const report = surface(page);
+		const heading = report.getByRole("heading", { name: "Saved file report", exact: true });
+		const current = report.getByRole("link", { name: "Open current export", exact: true });
+		const retry = report.getByRole("button", { name: "Retry saved report", exact: true });
+		await expect(retry).toBeVisible();
+		await expect(heading).toBeFocused();
+		await page.keyboard.press("Tab");
+		await expect(current).toBeFocused();
+		await page.keyboard.press("Tab");
+		await expect(retry).toBeFocused();
+		await page.keyboard.press("Enter");
+		if (moveFocus) {
+			try {
+				await expect.poll(() => api.reads).toEqual([priorReport, priorReport]);
+				await expect(heading).toBeFocused();
+				await page.keyboard.press("Tab");
+				await expect(current).toBeFocused();
+			} finally {
+				api.earlierGate.resolve();
+			}
+		}
+		await expect(report.getByRole("status")).toHaveText("Saved file report loaded.");
+		await expect(report.locator('dt:text-is("Report ID") + dd')).toHaveText(priorReport);
+		await expect(report.locator('dt:text-is("Format") + dd')).toHaveText("JSON");
+		await expect(report).toContainText("Reviewed design");
+		await expect(retry).toHaveCount(0);
+		await settleLayout(page);
+		await expect(moveFocus ? current : heading).toBeFocused();
+		await expect(page).toHaveURL(pathFor(priorReport));
+		expect(api.reads).toEqual([priorReport, priorReport]);
+		expect([...api.errors, ...api.writes]).toEqual([]);
+	});
+}
 
 test("retries only the same lookup and preserves a sparse older header", async ({ page }) => {
 	const api = await setup(page, { failOnce: true });
